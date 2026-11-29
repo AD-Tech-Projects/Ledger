@@ -16,7 +16,8 @@ func Connect() *gorm.DB {
 
 	dbLogger := newQueryLogger()
 	if envs.AppEnv != infra.DEVELOPMENT {
-		dbLogger = nil
+		// NOTE - never nil: GORM would fall back to its default logger, which writes the values of the queries
+		dbLogger = gormlogger.Discard
 	}
 
 	db, err := gorm.Open(postgres.Open(buildDatabaseDsn(envs)), &gorm.Config{
