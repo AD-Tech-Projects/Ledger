@@ -1,3 +1,5 @@
+# test output files
+coverage*.out
 
 # environment variables
 .env
