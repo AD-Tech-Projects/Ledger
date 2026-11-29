@@ -8,7 +8,7 @@ import (
 	logger "github.com/AD-Tech-Projects/Go-Libs/packages/logger"
 	"github.com/gin-gonic/gin"
 
-	"github.com/AD-Tech-Projects/Ledger/packages/handlers"
+	hdlrs "github.com/AD-Tech-Projects/Ledger/packages/handlers"
 )
 
 func Listen(port string, router *gin.Engine, log logger.ContextLogger) {
@@ -39,30 +39,48 @@ func recovery(log logger.ContextLogger) gin.HandlerFunc {
 	})
 }
 
-func NewRouter(handlers *handlers.Handlers, log logger.ContextLogger) *gin.Engine {
+// NewRouter registers the routes, all of them documented. The Swagger UI and the OpenAPI specification are only exposed when
+// isSwaggerEnabled is true
+func NewRouter(routeHandlers *hdlrs.Handlers, log logger.ContextLogger, isSwaggerEnabled bool) *gin.Engine {
 	gin.SetMode(gin.ReleaseMode)
 	router := gin.New()
 	router.Use(requestLogger(log), recovery(log))
 
-	router.GET("/health", healthCheckHandler)
+	routes := newDocumentedRoutes(router)
 
-	router.POST("/owner", handlers.Owner.Create)
+	routes.handle(http.MethodGet, "/health", healthCheckHandler, healthCheckDocs)
 
-	router.POST("/asset", handlers.Asset.Create)
-	router.POST("/asset-price", handlers.AssetPrice.Create)
+	routes.handle(http.MethodPost, "/owner", routeHandlers.Owner.Create, hdlrs.CreateOwnerDocs)
 
-	router.POST("/account", handlers.Account.Create)
+	routes.handle(http.MethodPost, "/asset", routeHandlers.Asset.Create, hdlrs.CreateAssetDocs)
+	routes.handle(http.MethodPost, "/asset-price", routeHandlers.AssetPrice.Create, hdlrs.CreateAssetPriceDocs)
 
-	router.GET("/wallets", handlers.Wallet.List)
-	router.POST("/wallet", handlers.Wallet.Create)
-	router.GET("/wallet/:id", handlers.Wallet.GetById)
-	router.DELETE("/wallet/:id", handlers.Wallet.Deactivate)
+	routes.handle(http.MethodPost, "/account", routeHandlers.Account.Create, hdlrs.CreateAccountDocs)
 
-	router.GET("/transactions", handlers.Transaction.List)
-	router.POST("/transaction", handlers.Transaction.Create)
-	router.GET("/transaction/:id", handlers.Transaction.GetById)
+	routes.handle(http.MethodGet, "/wallets", routeHandlers.Wallet.List, hdlrs.ListWalletsDocs)
+	routes.handle(http.MethodPost, "/wallet", routeHandlers.Wallet.Create, hdlrs.CreateWalletDocs)
+	routes.handle(http.MethodGet, "/wallet/:id", routeHandlers.Wallet.GetById, hdlrs.GetWalletDocs)
+	routes.handle(http.MethodDelete, "/wallet/:id", routeHandlers.Wallet.Deactivate, hdlrs.DeactivateWalletDocs)
+
+	routes.handle(http.MethodGet, "/transactions", routeHandlers.Transaction.List, hdlrs.ListTransactionsDocs)
+	routes.handle(http.MethodPost, "/transaction", routeHandlers.Transaction.Create, hdlrs.CreateTransactionDocs)
+	routes.handle(http.MethodGet, "/transaction/:id", routeHandlers.Transaction.GetById, hdlrs.GetTransactionDocs)
+
+	if isSwaggerEnabled {
+		if err := registerSwagger(router, routes.documented); err != nil {
+			log.Error("Failed to build the OpenAPI specification:", err)
+		} else {
+			log.Info("Swagger UI available at " + swaggerPath)
+		}
+	}
 
 	return router
+}
+
+var healthCheckDocs = hdlrs.RouteDocs{
+	Tag:     "Health",
+	Summary: "Health check",
+	Success: hdlrs.ResponseDocs{Status: http.StatusOK, Description: "OK", Body: ""},
 }
 
 func healthCheckHandler(c *gin.Context) {

@@ -19,13 +19,22 @@
 //     written to the logs, and no 4xx response carries a database error.
 //   - The request logs mask the values of the sensitive fields (uniqueIdentifier, accountNumber, iban, bic, routingCode,
 //     branchCode, cryptoAddress, cryptoMemo...) at any depth of the body and in the query parameters, case-insensitively;
-//     bodies that are not JSON or are larger than 64 KiB are omitted. The database logs are parameterized ($1, $2...).
+//     bodies that are not JSON or are larger than 64 KiB are omitted. The database logs are parameterized ($1, $2...) and only written in development.
 //     Error messages do not carry owner documents.
+//
+// # Swagger
+//
+// The Swagger UI and the OpenAPI 3.1 specification are exposed without authentication, only when APP_ENV is exactly "dev".
+// The specification is built at startup (openapi.go) from the documentation of each route (handlers.RouteDocs) and, by
+// reflection, from the types and tags of the request structs and domain entities, so there is nothing to generate. A route
+// cannot be registered without its documentation.
 //
 // # Routes
 //
 //	Method  Route              Description
 //	GET     /health            Health check
+//	GET     /docs              Swagger UI, only in development (its static files are in /docs/*any)
+//	GET     /docs.json         OpenAPI specification, only in development
 //	POST    /owner             Creates an owner
 //	POST    /asset             Creates an asset and its ledger accounts of the chart of accounts
 //	POST    /asset-price       Records a quote of an asset in a quote asset
@@ -61,7 +70,8 @@
 //   - status: ACTIVE or INACTIVE.
 //   - code: letters and digits, up to 10 characters; it is trimmed and converted to upper-case. It is unique: a
 //     duplicated code answers 409.
-//   - decimalPlaces: from 0 to 18.
+//   - decimalPlaces: from 0 to 9, or to 18 for the assets of high unit value (only ETH). The amounts are int64, so a wallet holds
+//     about 9.22 billion units with 9 places and only 9.22 with 18.
 //
 // In the same database transaction the ledger accounts of the chart of accounts are created, with the names and codes
 // of the seed (BASE-CODE): 1001, 2001, 2002, 2003, 3101, 4001 and 5001 for FIAT and CRYPTO assets, and 2001, 2002, 2003,
@@ -152,7 +162,8 @@
 //
 // Request fields:
 //
-//   - amount: integer in the smallest unit of the asset (10000 = BRL 100.00). For REVERSAL it may be omitted
+//   - amount: integer in the smallest unit of the asset (10000 = BRL 100.00), up to 9223372036854775807 (int64; 400 above it).
+//     JSON numbers above 2^53 lose precision in JavaScript clients, which happens from about 0.009 ETH (18 places). For REVERSAL it may be omitted
 //     (the original amount is used) or must be equal to the original amount.
 //   - transactionType: one of the types in the table below.
 //   - sourceWalletId / destinationWalletId: source and destination wallets, according to the table below.
@@ -194,7 +205,8 @@
 //	        earn yield, reversal not allowed, WITHDRAWAL or FEE without destination of an UNBACKED asset, reversal of a
 //	        transaction that has no posted ledger transaction
 //	404     Wallet not found
-//	422     Balance rule violated, such as insufficient balance or an overflow of the int64 balance; or a ledger account needed by the posting is missing,
+//	422     Balance rule violated, such as insufficient balance or a wallet that would exceed the int64 limit
+//	        (free, reserved and hold together; the message has the limit in units, e.g. 9.223372036854775807 ETH); or a ledger account needed by the posting is missing,
 //	        inactive or misconfigured (ErrLedgerNotConfigured). The transaction is recorded as FAILED
 //
 // Transactions rejected after the validation (including the 400 cases of the ledger posting) are recorded as FAILED,
