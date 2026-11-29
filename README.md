@@ -2,7 +2,7 @@
 
 A financial system in Go built around a **double-entry bookkeeping ledger**, with multi-asset wallets (fiat currencies, crypto assets and unbacked assets), financial operations (transfers, deposits, withdrawals, yields, fees, reserves and holds) and a focus on consistency, auditability and traceability.
 
-> The project purpose, the domain concepts and the roadmap are described in [`docs/project-overview.md`](./docs/project-overview.md).
+> The project purpose, the domain concepts and the roadmap are described in [`docs/project-overview.md`](./docs/project-overview.md) (also in [Portuguese version](./docs/project-overview.pt-br.md)).
 
 ## Stack
 
@@ -124,7 +124,7 @@ go doc ./packages/api
 ├── loader/main.go                  # Exports the GORM models schema to Atlas
 ├── migrations/                     # Versioned SQL migrations (Atlas)
 ├── seeds/                          # Versioned SQL seeds: assets, reference prices and chart of accounts (Atlas)
-├── docs/
+├── docs/                           # Each document has an English (.md) and a Portuguese (.pt-br.md) version
 │   ├── project-overview.md         # Purpose, domain concepts and roadmap
 │   └── chart-of-accounts.md        # Initial chart of accounts
 ├── packages/
