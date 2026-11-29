@@ -5,7 +5,7 @@ import (
 
 	logger "github.com/AD-Tech-Projects/Go-Libs/packages/logger"
 	api "github.com/AD-Tech-Projects/Ledger/packages/api"
-	handlers "github.com/AD-Tech-Projects/Ledger/packages/handlers"
+	handlers "github.com/AD-Tech-Projects/Ledger/packages/api/handlers"
 	database "github.com/AD-Tech-Projects/Ledger/packages/infra/database"
 	"github.com/joho/godotenv"
 )

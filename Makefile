@@ -1,10 +1,15 @@
 .PHONY: run tidy clean test test-coverage build migrate-create migrate-apply migrate-rollback seed
 
+# Main application entry point and binary name
 MAIN_PATH=./main.go
 BINARY_NAME=out/app
 
+# Regex of the files ignored by the coverage report
+COVERAGE_IGNORE=/Ledger/(main\.go|loader/|packages/api/|packages/infra/database/(connection\.go|models/))
+
 -include .env
 
+# Database migration and seeding configuration
 DB_URL=postgres://$(DB_USERNAME):$(DB_PASSWORD)@$(DB_HOST):$(DB_PORT)/$(DB_NAME)?sslmode=disable
 MIGRATIONS_DIR=file://migrations
 SEEDS_DIR=file://seeds
@@ -33,7 +38,10 @@ test:
 
 test-coverage:
 	@echo "Running tests with coverage report..."
-	go test -coverprofile=coverage.out ./...
+	go test -coverpkg=./... -coverprofile=coverage.tmp.out ./...
+	@grep -vE "$(COVERAGE_IGNORE)" coverage.tmp.out > coverage.out
+	@rm -f coverage.tmp.out
+	go tool cover -func=coverage.out | tail -1
 	go tool cover -html=coverage.out
 
 migrate-create:
