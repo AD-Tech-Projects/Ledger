@@ -52,7 +52,7 @@ As entidades contábeis (`LedgerAccount`, `LedgerTransaction`, `LedgerEntry`), d
 
 | Camada | Pacote | Responsabilidade |
 |---|---|---|
-| API | `packages/api` | Rotas Gin, log estruturado de requisição/resposta com `requestId`, recovery de panics, Swagger UI em desenvolvimento (`/swagger`) |
+| API | `packages/api` | Rotas Gin, log estruturado de requisição/resposta com `requestId`, recovery de panics, Swagger UI em desenvolvimento (`/docs`) |
 | Handlers | `packages/handlers` | Decodificar o payload, chamar os serviços, mapear erros para status HTTP |
 | Container | `packages/container` | Raiz de composição: monta os repositórios e os serviços uma única vez e os entrega à API (`API()`) e aos futuros consumidores de fila (`Consumers()`), que compartilham as mesmas instâncias |
 | Serviços | `packages/services` | Casos de uso, validações, geração de UUIDs, controle transacional |
@@ -336,7 +336,7 @@ Uma linha **imutável** de débito ou crédito no livro-razão. É aqui que os *
 - **Migrações com Atlas** geradas a partir dos modelos GORM e sincronizadas com eles.
 - **Constraints no banco**: `CHECK` de valor positivo (`transactions.amount`, `ledger_entries.amount`), de saldos não negativos (`wallets`) e de direção válida (`ledger_entries.direction`), além de `UNIQUE (ledger_transaction_id, sequence)`.
 - **Observabilidade**: log estruturado de cada requisição e resposta (parâmetros, corpo, IP, `requestId`, status, duração) e logs com contexto por handler.
-- **Documentação da API (Swagger)**: especificação OpenAPI 3.1 montada na inicialização a partir da documentação de cada rota (`RouteDocs`) e dos tipos e tags do código, com [openapi-go](https://github.com/swaggest/openapi-go), e exposta com o Swagger UI, sem autenticação, em `/swagger/`. Só é exposta quando `APP_ENV` é exatamente `dev`: um valor ausente ou diferente a desativa.
+- **Documentação da API (Swagger)**: especificação OpenAPI 3.1 montada na inicialização a partir da documentação de cada rota (`RouteDocs`) e dos tipos e tags do código, com [openapi-go](https://github.com/swaggest/openapi-go), e exposta sem autenticação: o Swagger UI em `/docs` e a especificação em `/docs.json`. Só é exposta quando `APP_ENV` é exatamente `dev`: um valor ausente ou diferente a desativa.
 - **Configuração por variáveis de ambiente**, Docker Compose (PostgreSQL e Redis) e Makefile.
 - **Testes unitários** das operações de saldo da carteira (inclusive erros), do efeito e da reversão de cada tipo de transação, da preservação dos saldos quando falta saldo e da validação da entrada e das carteiras de cada tipo.
 

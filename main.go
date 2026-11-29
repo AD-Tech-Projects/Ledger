@@ -18,6 +18,6 @@ func main() {
 	// TODO - add consumer initialization
 
 	apiLogger := logger.WithContext("ApiRouter")
-	router := api.NewRouter(appContainer.API(), apiLogger)
+	router := api.NewRouter(appContainer.API(), apiLogger, envs.IsSwaggerEnabled)
 	api.Listen(envs.AppPort, router, apiLogger)
 }

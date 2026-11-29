@@ -127,6 +127,10 @@
 // An [ASSET_INACTIVE] asset cannot have new wallets and no transaction of any type (including reversals) is accepted for it,
 // so the balances that remain in its wallets cannot be moved while it is inactive.
 //
+// The amounts are int64, so a wallet (free, reserved and hold together) and a transaction hold at most 9223372036854775807 in the
+// smallest unit: about 9.22 units with 18 decimal places (ETH) and 9.22 billion with 9. For that reason an asset accepts at most
+// 9 decimal places, except the ones of high unit value (ETH), which accept up to 18.
+//
 // The supported assets are registered by the seed in seeds/ (make seed): BRL, USD and EUR (FIAT, 2
 // decimal places), BTC (8), ETH (18) and USDT (6) (CRYPTO), and POINTS (UNBACKED, 0), the internal
 // currency worth 0.50 BRL. The seed also records one reference price per asset quoted in USD, in

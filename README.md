@@ -118,7 +118,7 @@ The routes are documented in [`packages/api/doc.go`](./packages/api/doc.go), in 
 go doc ./packages/api
 ```
 
-In development, the Swagger UI is available at `http://localhost:3000/swagger/` and the specification at `/swagger/doc.json`. They are only exposed when `APP_ENV` is exactly `dev`. The specification is built at startup from the documentation of each route (`handlers.RouteDocs`) and from the types and tags of the code, so there is nothing to generate.
+In development, the Swagger UI is available at `http://localhost:3000/docs` and the specification at `/docs.json`. They are only exposed when `APP_ENV` is exactly `dev`. The specification is built at startup from the documentation of each route (`handlers.RouteDocs`) and from the types and tags of the code, so there is nothing to generate.
 
 The API has no authentication yet: expose it only on a private network. `500` responses are generic (the real errors, including the database ones, are only logged), the request logs mask personal and banking data, and the request body is limited to 1 MiB.
 

@@ -33,7 +33,7 @@ const (
 	// * CRYPTO
 
 	ASSET_BTC  AssetCode = "BTC"  // Bitcoin, CRYPTO, 8 decimal places
-	ASSET_ETH  AssetCode = "ETH"  // Ethereum, CRYPTO, 18 decimal places
+	ASSET_ETH  AssetCode = "ETH"  // Ethereum, CRYPTO, 18 decimal places (a wallet holds at most about 9.22 ETH, since the balances are int64)
 	ASSET_USDT AssetCode = "USDT" // Tether Dollar, CRYPTO, 6 decimal places
 
 	// * UNBACKED

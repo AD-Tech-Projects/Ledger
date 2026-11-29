@@ -64,7 +64,7 @@ If the user does not specify the package or entity, ask before proceeding.
 
 - Do NOT scatter comments throughout the implementation. In code, only explain what constant and field values mean, plus short `// NOTE - ` comments for non-obvious decisions.
 - Package and entity documentation lives in the package `doc.go` file, using Go doc syntax.
-- HTTP routes, request fields and error codes are documented in [`packages/api/doc.go`](../../packages/api/doc.go) — update it when a route changes.
+- HTTP routes, request fields and error codes are documented in [`packages/api/doc.go`](../../packages/api/doc.go) — update it when a route changes, as well as the `RouteDocs` of the handler (OpenAPI).
 - Business rules and domain knowledge go in [`docs/project-overview.md`](../../docs/project-overview.md) (and its checklist), or in a new file under `docs/`, always updating all the language versions (`.md` and `.pt-br.md`); the `README.md` must contextualize only general, project-wide information.
 
 ## Output Format

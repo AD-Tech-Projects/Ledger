@@ -83,6 +83,7 @@ Responsibilities:
 
 - Package and entity documentation lives in a `doc.go` file of the package (Go doc syntax: `# Heading`, tab-indented code blocks, lists and `[Links]`).
 - In code, only add comments that explain what constant values and field values mean, plus short `// NOTE - ` comments for non-obvious decisions.
+- Every route is documented by a `RouteDocs` variable next to its handler (`<Action><Entity>Docs`), with the request struct, the success response and the failures. Describe the inputs with struct tags (`json`, `path`, `query`, `format`, `example`, `minimum`, `maximum`), never with Swagger comments.
 - Exported identifiers that need explanation get a Go doc comment starting with the identifier name.
 
 ## Naming Conventions (Hard Rules)

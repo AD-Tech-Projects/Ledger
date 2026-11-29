@@ -89,6 +89,7 @@ The mandatory execution order is: `api (routes) → handlers → services → re
 - `MustAssociation` checks by reflection that the model has the field with type `*T` and panics otherwise. It is the only accepted panic: the declarations run when the `models` package is loaded, so a wrong declaration fails on startup and on `go test ./...`, never during a query.
 - Every completed transaction is posted to the ledger in the same database transaction (`LedgerService`: `ledger_operations.go` builds the entries, `validateLedgerEntries` checks that debits equal credits per asset).
 - Monetary amounts are `int64` in the smallest unit of the asset — never floats, and amounts of different assets are never combined.
+- The OpenAPI specification is built at startup (`packages/api/openapi.go`) from the `handlers.RouteDocs` of each route and, by reflection, from the request structs and domain entities. Every route is registered with its docs (`documentedRoutes.handle`). Constants of documented enumerations are listed in `openAPIEnums`. The Swagger UI (`/docs`) is only registered when `APP_ENV` is exactly `dev`.
 - Read environment variables only at startup (`main.go`, `database/connection.go`), never inside services.
 
 ---

@@ -23,24 +23,27 @@ const (
 )
 
 type EnvironmentVariables struct {
-	AppEnv     Environment
-	AppPort    string
-	DbHost     string
-	DbUsername string
-	DbPassword string
-	DbName     string
-	DbPort     string
+	AppEnv Environment
+	// NOTE - requires an explicit APP_ENV=dev, so a missing or misspelled APP_ENV (resolved as DEVELOPMENT) never exposes the Swagger UI
+	AppPort          string
+	DbHost           string
+	DbUsername       string
+	DbPassword       string
+	DbName           string
+	DbPort           string
+	IsSwaggerEnabled bool
 }
 
 func GetEnvs() EnvironmentVariables {
 	return EnvironmentVariables{
-		AppEnv:     resolveAppEnv(os.Getenv("APP_ENV")),
-		AppPort:    os.Getenv("APP_PORT"),
-		DbHost:     os.Getenv("DB_HOST"),
-		DbUsername: os.Getenv("DB_USERNAME"),
-		DbPassword: os.Getenv("DB_PASSWORD"),
-		DbName:     os.Getenv("DB_NAME"),
-		DbPort:     os.Getenv("DB_PORT"),
+		AppEnv:           resolveAppEnv(os.Getenv("APP_ENV")),
+		AppPort:          os.Getenv("APP_PORT"),
+		DbHost:           os.Getenv("DB_HOST"),
+		DbUsername:       os.Getenv("DB_USERNAME"),
+		DbPassword:       os.Getenv("DB_PASSWORD"),
+		DbName:           os.Getenv("DB_NAME"),
+		DbPort:           os.Getenv("DB_PORT"),
+		IsSwaggerEnabled: os.Getenv("APP_ENV") == string(DEVELOPMENT),
 	}
 }
 
