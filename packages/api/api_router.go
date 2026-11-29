@@ -9,7 +9,7 @@ import (
 	"time"
 
 	logger "github.com/AD-Tech-Projects/Go-Libs/packages/logger"
-	handlers "github.com/AD-Tech-Projects/Ledger/packages/handlers"
+	handlers "github.com/AD-Tech-Projects/Ledger/packages/api/handlers"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 )

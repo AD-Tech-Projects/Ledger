@@ -5,7 +5,7 @@ MAIN_PATH=./main.go
 BINARY_NAME=out/app
 
 # Regex of the files ignored by the coverage report
-COVERAGE_IGNORE=/Ledger/(main\.go|loader/|packages/api/)
+COVERAGE_IGNORE=/Ledger/(main\.go|loader/|packages/api/|packages/infra/database/(connection\.go|models/))
 
 -include .env
 

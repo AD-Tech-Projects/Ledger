@@ -123,19 +123,27 @@ go doc ./packages/api
 ├── main.go                         # Loads .env, connects to the database, wires the handlers and starts the server
 ├── loader/main.go                  # Exports the GORM models schema to Atlas
 ├── migrations/                     # Versioned SQL migrations (Atlas)
-├── docs/                           # Project documentation (purpose, domain, roadmap)
+├── seeds/                          # Versioned SQL seeds: assets, reference prices and chart of accounts (Atlas)
+├── docs/
+│   ├── project-overview.md         # Purpose, domain concepts and roadmap
+│   └── chart-of-accounts.md        # Initial chart of accounts
 ├── packages/
 │   ├── api/                        # Gin routes, HTTP logging middleware and recovery (documented in api/doc.go)
-│   ├── handlers/                   # HTTP input/output, payload validation and error mapping
+│   │   └── handlers/               # HTTP input/output, payload validation and error mapping
 │   ├── services/                   # Use cases, validations, balance operations and transaction control
+│   │   └── helpers/                # Document normalization and validation (CPF, CNPJ, SSN, EIN) and string helpers
 │   ├── domain/                     # Entities and enums (documented in domain/doc.go)
 │   └── infra/database/
 │       ├── connection.go           # GORM/PostgreSQL connection
-│       ├── models/                 # Persistence models and domain <-> database mapping
-│       └── repositories/           # Generic repository (CRUD, filters, joins, transactions)
+│       ├── models/                 # Persistence models, domain <-> database mapping and joinable associations
+│       └── repositories/           # Generic repository (CRUD, filters, typed joins, row locks, transactions)
+├── .claude/                        # Claude Code context, rules, agents and skills
+├── .github/workflows/              # GitHub Actions workflows
+├── .vscode/launch.json             # VS Code debug configuration
+├── .env.local                      # Example of the environment variables
 ├── docker-compose.yml              # PostgreSQL and Redis
 ├── atlas.hcl                       # Atlas configuration
-└── Makefile
+└── Makefile                        # Development commands (run, build, tests, migrations and seeds)
 ```
 
 ## Known issues

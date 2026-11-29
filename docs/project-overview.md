@@ -48,7 +48,7 @@ As entidades contábeis (`LedgerAccount`, `LedgerTransaction`, `LedgerEntry`), d
 | Camada | Pacote | Responsabilidade |
 |---|---|---|
 | API | `packages/api` | Rotas Gin, log estruturado de requisição/resposta com `requestId`, recovery de panics |
-| Handlers | `packages/handlers` | Decodificar o payload, chamar os serviços, mapear erros para status HTTP |
+| Handlers | `packages/api/handlers` | Decodificar o payload, chamar os serviços, mapear erros para status HTTP |
 | Serviços | `packages/services` | Casos de uso, validações, geração de UUIDs, controle transacional |
 | Domínio | `packages/domain` | Entidades e enums |
 | Persistência | `packages/infra/database/models` | Modelos GORM e conversão `ToDomain`/`FromDomain` |

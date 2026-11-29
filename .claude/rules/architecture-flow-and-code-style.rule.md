@@ -16,14 +16,14 @@ Use when implementing or refactoring backend features in Go. Enforces the archit
 - Services may delegate to auxiliary files of the same package (`*_validate.go`, `*_operations.go`) but must not bypass the layer contract.
 - `packages/domain` holds only entities, enumerations and their meaning. It must not import any other project package, GORM, Gin or infrastructure code.
 
-### Trigger Layer — `packages/api` and `packages/handlers`
+### Trigger Layer — `packages/api` and `packages/api/handlers`
 
 Allowed types:
 
 | Type          | Description                                                         |
 | ------------- | ------------------------------------------------------------------- |
 | `route`       | Gin route registration and middlewares (`packages/api`)             |
-| `httpHandler` | Activated by HTTP requests (`packages/handlers/<entity>_handler.go`) |
+| `httpHandler` | Activated by HTTP requests (`packages/api/handlers/<entity>_handler.go`) |
 
 Responsibilities:
 
