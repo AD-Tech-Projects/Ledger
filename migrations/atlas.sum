@@ -1,2 +1,4 @@
-h1:PGkxA3xU6dWTmGdoz8HgGRMvaZloBqvKfGuGvemeMho=
+h1:ozYP1wl3iZgz8ejZY175fA+oHWJ7f0hQthFnINyj7T0=
 20261113002123_create-initial-tables.sql h1:AWT98VcpaO7KfY1Q6GOzI3H4/uer14h7imaByWyYoI8=
+20261129162356_add-ledger-entry-wallet.sql h1:89uCrBLq3kxH8v6gZMo1jLNZbegYCcx/aCPoTUQ8NkI=
+20261129165027_owner-partial-unique-index.sql h1:5GEnY0HLVkxzuxMdlp014hb9+AE78vNt4kwtBBVY0hY=
