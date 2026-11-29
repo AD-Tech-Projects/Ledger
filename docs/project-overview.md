@@ -1,665 +1,667 @@
-# Contexto do Projeto — Ledger em Go
+# Project Context — Ledger in Go
 
-> Fontes: conversas do projeto do ChatGPT "Ledger em Go" (*Documentação para ledger em Go* e *Documentação para ledger em Go (1)*) e o código do repositório no commit `9ef1469`.
-> Para instruções de execução, veja o [`README.md`](../README.md).
+> Portuguese version: [project-overview.pt-br.md](./project-overview.pt-br.md). Both versions must be updated together.
+>
+> Sources: conversations of the ChatGPT project "Ledger em Go" (*Documentação para ledger em Go* and *Documentação para ledger em Go (1)*) and the repository code at commit `9ef1469`.
+> For execution instructions, see the [`README.md`](../README.md).
 
-Documentação inicial do projeto: [Ledger em Go](https://chatgpt.com/g/g-p-6aefd4b3f97c8191bc88b938025d71e8-ledger-em-go/project).
+Initial project documentation: [Ledger em Go](https://chatgpt.com/g/g-p-6aefd4b3f97c8191bc88b938025d71e8-ledger-em-go/project).
 
-## 1. Finalidade
+## 1. Purpose
 
-Construir um **sistema financeiro em Go** cujo núcleo é um **ledger (livro-razão) de partidas dobradas**. O ledger é a fonte de verdade de todas as movimentações financeiras.
+Build a **financial system in Go** whose core is a **double-entry bookkeeping ledger**. The ledger is the source of truth of all financial movements.
 
-Requisitos da visão original:
+Requirements of the original vision:
 
-- Ter um ledger financeiro **consistente, rastreável e auditável**.
-- Oferecer ao usuário **uma ou mais carteiras (wallets)** que respeitem o ledger.
-- Trabalhar com **diferentes ativos**: moedas fiduciárias, criptoativos e ativos sem lastro.
-- Guardar o **histórico de transações** e listá-lo respeitando a **privacidade** de cada carteira.
-- Autenticar cada usuário por **login (CPF/CNPJ) e senha**.
-- Usar **criptografia e blockchain**, ser **descentralizado** e **auditável por qualquer indivíduo**, sem expor dados pessoais.
-- **Processar grandes volumes** de dados.
+- Have a **consistent, traceable and auditable** financial ledger.
+- Offer the user **one or more wallets** that respect the ledger.
+- Work with **different assets**: fiat currencies, crypto assets and unbacked assets.
+- Keep the **transaction history** and list it respecting the **privacy** of each wallet.
+- Authenticate each user by **login (CPF/CNPJ) and password**.
+- Use **cryptography and blockchain**, be **decentralized** and **auditable by any individual**, without exposing personal data.
+- **Process large volumes** of data.
 
-### Princípio orientador
+### Guiding principle
 
-> O ledger é a fonte de verdade financeira. A wallet é a interface e a identidade operacional que dá acesso aos recursos registrados nele. A blockchain pode fortalecer a verificação distribuída, mas não substitui as regras contábeis nem resolve a privacidade sozinha.
+> The ledger is the financial source of truth. The wallet is the interface and the operational identity that gives access to the funds recorded in it. Blockchain can strengthen distributed verification, but it does not replace the accounting rules nor solve privacy by itself.
 
-### Ordem de desenvolvimento
+### Development order
 
-1. **Domínio financeiro e regras do ledger**: partidas dobradas, ativos, reversões, invariantes. ← *fase atual*
-2. **Persistência e transações**: constraints, atomicidade, consistência dos saldos.
-3. **Wallets e operações financeiras**: depósitos, transferências, saques, consulta de saldo.
-4. **Identidade e autorização**: login CPF/CNPJ, senhas seguras, permissões por carteira.
-5. **Auditoria e integridade criptográfica**: histórico imutável, hashes, assinaturas e, depois, blockchain.
-6. **Escalabilidade e descentralização**: replicação, concorrência, processamento assíncrono, particionamento, testes de carga.
+1. **Financial domain and ledger rules**: double-entry bookkeeping, assets, reversals, invariants. ← *current phase*
+2. **Persistence and transactions**: constraints, atomicity, balance consistency.
+3. **Wallets and financial operations**: deposits, transfers, withdrawals, balance queries.
+4. **Identity and authorization**: CPF/CNPJ login, secure passwords, permissions per wallet.
+5. **Audit and cryptographic integrity**: immutable history, hashes, signatures and, later, blockchain.
+6. **Scalability and decentralization**: replication, concurrency, asynchronous processing, partitioning, load tests.
 
-Segurança, testes e observabilidade acompanham todas as fases. O que fica para depois é a complexidade da blockchain, não a integridade dos registros.
+Security, tests and observability accompany all phases. What is left for later is the complexity of blockchain, not the integrity of the records.
 
-Entre os próximos passos está o serviço **Payments**, que vai gerenciar as integrações com meios e plataformas de pagamento (seção 6.8), e uma _aplicação separada para os dados pessoais e bancários_, com banco próprio e dados criptografados (seção 6.9).
+Among the next steps are the **Payments** service, which will manage the integrations with payment methods and platforms (section 6.8), and a _separate application for personal and banking data_, with its own database and encrypted data (section 6.9).
 
-## 2. Estado atual (resumo)
+## 2. Current state (summary)
 
-O projeto tem uma API HTTP em camadas (API → Handlers → Services → Domain → Repositories → PostgreSQL/GORM) que permite:
+The project has a layered HTTP API (API → Handlers → Services → Domain → Repositories → PostgreSQL/GORM) that allows:
 
-- criar, listar, consultar e desativar **carteiras**, criando o **titular** automaticamente quando ele não existe (buscado pelo identificador `PAÍS:TIPO:DOCUMENTO`);
-- criar, listar e consultar **transações** de 12 tipos, que alteram os saldos das carteiras dentro de uma transação de banco atômica.
+- creating, listing, querying and deactivating **wallets**, creating the **owner** automatically when it does not exist (looked up by the `COUNTRY:TYPE:DOCUMENT` identifier);
+- creating, listing and querying **transactions** of 12 types, which change the wallet balances inside an atomic database transaction.
 
-As entidades contábeis (`LedgerAccount`, `LedgerTransaction`, `LedgerEntry`), de ativos (`Asset`, `AssetPrice`) e de contas externas (`Account`, `AccountIdentifier`) já estão **modeladas e mapeadas no banco**. Ainda **não existem serviços que as usem**: as transações alteram os saldos das carteiras, mas ainda **não geram lançamentos contábeis**.
+The accounting entities (`LedgerAccount`, `LedgerTransaction`, `LedgerEntry`), the asset entities (`Asset`, `AssetPrice`) and the external account entities (`Account`, `AccountIdentifier`) are already **modeled and mapped in the database**. There are still **no services that use them**: transactions change the wallet balances, but **do not generate ledger entries** yet.
 
-## 3. Arquitetura
+## 3. Architecture
 
-| Camada | Pacote | Responsabilidade |
+| Layer | Package | Responsibility |
 |---|---|---|
-| API | `packages/api` | Rotas Gin, log estruturado de requisição/resposta com `requestId`, recovery de panics |
-| Handlers | `packages/api/handlers` | Decodificar o payload, chamar os serviços, mapear erros para status HTTP |
-| Serviços | `packages/services` | Casos de uso, validações, geração de UUIDs, controle transacional |
-| Domínio | `packages/domain` | Entidades e enums |
-| Persistência | `packages/infra/database/models` | Modelos GORM e conversão `ToDomain`/`FromDomain` |
-| Repositórios | `packages/infra/database/repositories` | `GormRepository[M, E]` genérico: `Create`, `GetByID`, `FindOne`, `FindAll`, `Update`, `Delete`, `Transaction`, e as opções de consulta `ForUpdate` e `Join` |
-| Migrações | `loader/`, `migrations/`, `atlas.hcl` | Schema gerado pelo Atlas a partir dos modelos GORM |
+| API | `packages/api` | Gin routes, structured request/response logs with `requestId`, panic recovery |
+| Handlers | `packages/api/handlers` | Decode the payload, call the services, map errors to HTTP status codes |
+| Services | `packages/services` | Use cases, validations, UUID generation, transaction control |
+| Domain | `packages/domain` | Entities and enums |
+| Persistence | `packages/infra/database/models` | GORM models and `ToDomain`/`FromDomain` conversion |
+| Repositories | `packages/infra/database/repositories` | Generic `GormRepository[M, E]`: `Create`, `GetByID`, `FindOne`, `FindAll`, `Update`, `Delete`, `Transaction`, and the `ForUpdate` and `Join` query options |
+| Migrations | `loader/`, `migrations/`, `atlas.hcl` | Schema generated by Atlas from the GORM models |
 
-Decisões de modelagem:
+Modeling decisions:
 
-- **O modelo de domínio é separado do modelo de persistência.** No domínio, os relacionamentos usam um ID (`OwnerID string`) e um ponteiro opcional (`Owner *Owner`). O ponteiro só é preenchido quando a relação é carregada (join/preload).
-- **IDs opcionais são ponteiros** (`*string`) quando a relação pode não existir, como a origem de um depósito ou o destino de um saque. Os campos opcionais não devem existir só por conveniência: a obrigatoriedade segue as regras de cada `TransactionType`.
-- **Todos os IDs são UUID** e todos os modelos têm `CreatedAt`, `UpdatedAt` e `DeletedAt` (exclusão lógica).
+- **The domain model is separate from the persistence model.** In the domain, relationships use an ID (`OwnerID string`) and an optional pointer (`Owner *Owner`). The pointer is only filled when the relationship is loaded (join/preload).
+- **Optional IDs are pointers** (`*string`) when the relationship may not exist, such as the source of a deposit or the destination of a withdrawal. Optional fields must not exist just for convenience: whether they are required follows the rules of each `TransactionType`.
+- **All IDs are UUIDs** and all models have `CreatedAt`, `UpdatedAt` and `DeletedAt` (soft delete).
 
-## 4. Entidades do domínio (`packages/domain`)
+## 4. Domain entities (`packages/domain`)
 
-> A documentação de referência das entidades, em inglês, fica em [`packages/domain/doc.go`](../packages/domain/doc.go) (`go doc ./packages/domain`).
+> The reference documentation of the entities, in English, is in [`packages/domain/doc.go`](../packages/domain/doc.go) (`go doc ./packages/domain`).
 
-Associações entre entidades. Na relação `x:y`, cada registro da segunda entidade se liga a `x` registros da primeira, e cada registro da primeira se liga a `y` registros da segunda. `0..1` indica um vínculo opcional.
+Associations between entities. In the relation `x:y`, each record of the second entity is linked to `x` records of the first, and each record of the first is linked to `y` records of the second. `0..1` indicates an optional link.
 
-| Entidade | Relação | Entidade | Descrição |
+| Entity | Relation | Entity | Description |
 |---|---|---|---|
 | `Owner` | 1:N | `Wallet` | |
 | `Owner` | 1:N | `Account` | |
 | `Account` | 1:N | `AccountIdentifier` | |
-| `Account` | 0..1:N | `Wallet` | Cada carteira aponta para no máximo uma conta externa (`AccountID`), mas uma conta pode ser associada a várias carteiras |
+| `Account` | 0..1:N | `Wallet` | Each wallet points to at most one external account (`AccountID`), but an account can be associated with several wallets |
 | `Asset` | 1:N | `Wallet` | |
-| `Asset` | 1:N | `AssetPrice` | Como ativo cotado (`AssetID`) |
-| `Asset` | 1:N | `AssetPrice` | Como ativo de cotação (`QuoteAssetID`) |
+| `Asset` | 1:N | `AssetPrice` | As the quoted asset (`AssetID`) |
+| `Asset` | 1:N | `AssetPrice` | As the quote asset (`QuoteAssetID`) |
 | `Asset` | 1:N | `Transaction` | |
 | `Asset` | 1:N | `LedgerAccount` | |
 | `Asset` | 1:N | `LedgerEntry` | |
-| `Wallet` | 0..1:N | `Transaction` | Como origem (`SourceWalletID`) |
-| `Wallet` | 0..1:N | `Transaction` | Como destino (`DestinationWalletID`) |
-| `Transaction` | 0..1:N | `Transaction` | Reversões (`ReversalOriginID`) |
-| `Transaction` | 1:0..1 | `LedgerTransaction` | No máximo uma contabilização por transação (`TransactionID`) |
-| `LedgerTransaction` | 0..1:N | `LedgerTransaction` | Reversões (`ReversalOriginID`) |
+| `Wallet` | 0..1:N | `Transaction` | As source (`SourceWalletID`) |
+| `Wallet` | 0..1:N | `Transaction` | As destination (`DestinationWalletID`) |
+| `Transaction` | 0..1:N | `Transaction` | Reversals (`ReversalOriginID`) |
+| `Transaction` | 1:0..1 | `LedgerTransaction` | At most one posting per transaction (`TransactionID`) |
+| `LedgerTransaction` | 0..1:N | `LedgerTransaction` | Reversals (`ReversalOriginID`) |
 | `LedgerTransaction` | 1:N | `LedgerEntry` | |
 | `LedgerAccount` | 1:N | `LedgerEntry` | |
 
-Regras dessas associações que o schema do banco não garante:
+Rules of these associations that the database schema does not guarantee:
 
-- A conta externa de uma carteira deve pertencer ao mesmo titular da carteira. Hoje isso não é validado.
-- Uma transação pode ter várias reversões no banco (inclusive `FAILED`), mas o serviço só aceita uma reversão `COMPLETED` por original.
-- O ativo de um `LedgerEntry` deve ser o mesmo da sua `LedgerAccount`.
+- The external account of a wallet must belong to the same owner as the wallet. This is not validated today.
+- A transaction can have several reversals in the database (including `FAILED` ones), but the service only accepts one `COMPLETED` reversal per original.
+- The asset of a `LedgerEntry` must be the same as that of its `LedgerAccount`.
 
-Há três "contas" diferentes, e elas não devem ser confundidas:
+There are three different kinds of "account", and they must not be confused:
 
-| Entidade | Representa | Pertence a | Guarda saldo? |
+| Entity | Represents | Belongs to | Stores a balance? |
 |---|---|---|---|
-| `Wallet` | Posição do titular em um ativo **dentro da plataforma** | Um titular (owner) | Sim (projeção operacional) |
-| `Account` | Conta **externa** do titular (banco ou endereço cripto) | Um titular (pode servir várias carteiras) | Não |
-| `LedgerAccount` | Conta do **plano de contas contábil** | O sistema | Não (calculado pelos lançamentos) |
+| `Wallet` | The owner's position in an asset **inside the platform** | An owner | Yes (operational projection) |
+| `Account` | **External** account of the owner (bank or crypto address) | An owner (can serve several wallets) | No |
+| `LedgerAccount` | Account of the accounting **chart of accounts** | The system | No (calculated from the entries) |
 
-### 4.1 `Owner`: titular
+### 4.1 `Owner`: owner
 
-A pessoa física (ownerType: `INDIVIDUAL`) ou jurídica (ownerType: `COMPANY`) dona das carteiras e contas externas. Antes se chamava `AccountHolder` e foi renomeada para `Owner` porque é dona de várias carteiras e contas externas, e não de uma única conta.
+The natural person (ownerType: `INDIVIDUAL`) or legal entity (ownerType: `COMPANY`) that owns the wallets and external accounts. It used to be called `AccountHolder` and was renamed to `Owner` because it owns several wallets and external accounts, and not a single account.
 
-- `CountryCode`: país (jurisdição) do documento do titular, do tipo `CountryCode` compartilhado com `Account`: `US`, `BR`, `EU` ou `COUNTRY_UNKNOWN`, representado por string vazia. No banco é `NOT NULL` com padrão `''` (desconhecido), para que os titulares já existentes continuem válidos.
-- `UniqueIdentifier`: documento único (CPF/CNPJ no Brasil, SSN/EIN nos EUA), com índice único no banco. O formato do identificador é `PAÍS:TIPO:DOCUMENTO` (ex.: `BR:INDIVIDUAL:12345678909`), em que `PAÍS` é o `CountryCode`, `TIPO` é o `OwnerType` e `DOCUMENTO` é o documento normalizado, sem pontuação, espaços ou símbolos (só letras e dígitos). O identificador inteiro é convertido para maiúsculas, então `ab12` e `AB12` geram o mesmo valor. O identificador é montado por `buildOwnerUniqueIdentifier` (em `services/owner_service.go`), usada tanto na criação (`Create`) quanto na consulta (`FindByUniqueIdentifier`, que recebe o país, o tipo e o documento). Um valor que já tem três partes separadas por `:` é considerado pronto e é usado como está. A API recebe o documento com ou sem pontuação, junto com `ownerType` e `countryCode`. É dado pessoal sensível: deve ser normalizado e nunca aparecer em registros públicos de auditoria. Está planejado guardá-lo criptografado em uma aplicação separada, com um HMAC determinístico para verificar a unicidade (seção 6.9).
-- **Validação na criação** (`validateOwner`, em `services/owner_validate.go`): `OwnerType` deve ser `INDIVIDUAL` ou `COMPANY`, `CountryCode` deve ser `BR`, `US` ou `EU` (um titular novo não aceita `COUNTRY_UNKNOWN`, porque o formato do documento depende do país), o identificador deve ter o país e o tipo do titular, e o documento deve ser válido para eles:
+- `CountryCode`: country (jurisdiction) of the owner's document, of the `CountryCode` type shared with `Account`: `US`, `BR`, `EU` or `COUNTRY_UNKNOWN`, represented by an empty string. In the database it is `NOT NULL` with default `''` (unknown), so that the existing owners remain valid.
+- `UniqueIdentifier`: unique document (CPF/CNPJ in Brazil, SSN/EIN in the US), with a unique index in the database. The identifier format is `COUNTRY:TYPE:DOCUMENT` (e.g. `BR:INDIVIDUAL:12345678909`), where `COUNTRY` is the `CountryCode`, `TYPE` is the `OwnerType` and `DOCUMENT` is the normalized document, without punctuation, spaces or symbols (only letters and digits). The whole identifier is converted to uppercase, so `ab12` and `AB12` generate the same value. The identifier is built by `buildOwnerUniqueIdentifier` (in `services/owner_service.go`), used both on creation (`Create`) and on lookup (`FindByUniqueIdentifier`, which receives the country, the type and the document). A value that already has three parts separated by `:` is considered ready and is used as is. The API receives the document with or without punctuation, together with `ownerType` and `countryCode`. It is sensitive personal data: it must be normalized and never appear in public audit records. The plan is to store it encrypted in a separate application, with a deterministic HMAC to check uniqueness (section 6.9).
+- **Validation on creation** (`validateOwner`, in `services/owner_validate.go`): `OwnerType` must be `INDIVIDUAL` or `COMPANY`, `CountryCode` must be `BR`, `US` or `EU` (a new owner does not accept `COUNTRY_UNKNOWN`, because the document format depends on the country), the identifier must have the country and type of the owner, and the document must be valid for them:
 
-  | País | `INDIVIDUAL` | `COMPANY` |
+  | Country | `INDIVIDUAL` | `COMPANY` |
   |---|---|---|
-  | `BR` | CPF: 9 caracteres alfanuméricos e os dois dígitos verificadores | CNPJ: 12 caracteres alfanuméricos (o CNPJ alfanumérico vale desde julho de 2026) e os dois dígitos verificadores |
-  | `US` | SSN: 9 dígitos, sem área `000`, `666` ou `9XX` (ITIN não é aceito), grupo `00` ou série `0000` | EIN: 9 dígitos |
-  | `EU` | Qualquer documento não vazio (a UE não tem um documento comum) | Qualquer documento não vazio |
+  | `BR` | CPF: 9 alphanumeric characters and the two check digits | CNPJ: 12 alphanumeric characters (the alphanumeric CNPJ is in force since July 2026) and the two check digits |
+  | `US` | SSN: 9 digits, without area `000`, `666` or `9XX` (ITIN is not accepted), group `00` or serial `0000` | EIN: 9 digits |
+  | `EU` | Any non-empty document (the EU has no common document) | Any non-empty document |
 
-  No CPF e no CNPJ, as letras ficam antes dos dígitos verificadores, que são sempre numéricos. Cada caractere vale o seu código ASCII menos 48 (os dígitos mantêm o valor, e `A` = 17), então os documentos só numéricos são validados pela mesma regra. Documentos com todos os caracteres iguais (ex.: `111.111.111-11`) são rejeitados. Um titular inválido é rejeitado com `400`. A busca pelo identificador continua aceitando `COUNTRY_UNKNOWN`, para encontrar titulares já cadastrados.
-- O `Owner` não é uma identidade de autenticação. Login e senha serão uma responsabilidade separada.
+  In the CPF and the CNPJ, the letters come before the check digits, which are always numeric. Each character is worth its ASCII code minus 48 (digits keep their value, and `A` = 17), so numeric-only documents are validated by the same rule. Documents with all characters equal (e.g. `111.111.111-11`) are rejected. An invalid owner is rejected with `400`. The lookup by identifier still accepts `COUNTRY_UNKNOWN`, to find owners that are already registered.
+- The `Owner` is not an authentication identity. Login and password will be a separate responsibility.
 
-### 4.2 `Wallet`: carteira
+### 4.2 `Wallet`: wallet
 
-A posição financeira de um titular em **um único ativo** dentro da plataforma, por exemplo "carteira BRL do João". Antes se chamava `Account` e foi renomeada para não ser confundida com [Account (Conta Externa)](#43-account-conta-externa) ou `LedgerAccount`.
+The financial position of an owner in **a single asset** inside the platform, for example "João's BRL wallet". It used to be called `Account` and was renamed so as not to be confused with [Account (External Account)](#43-account-external-account) or `LedgerAccount`.
 
-- **Um ativo por carteira.** Quem tem BRL e BTC tem duas carteiras. Isso facilita validar, contabilizar e conciliar.
-- **Unicidade por `ATIVO:TITULAR:TIPO` entre as carteiras ativas** (planejada, ainda não garantida pelo banco nem pelo serviço). Um titular pode ter várias carteiras do mesmo ativo, desde que de tipos diferentes: uma `CHECKING_CUSTODY` e uma `SAVINGS` em BRL, mas não duas `SAVINGS` `ACTIVE` em BRL. O status entra na regra: carteiras `INACTIVE` não contam, então depois de desativar uma carteira o titular pode criar outra do mesmo ativo e tipo, e o histórico da desativada é preservado. Reativar uma carteira só será permitido se não houver outra `ACTIVE` com o mesmo `ATIVO:TITULAR:TIPO`. No banco, será um índice único parcial em `wallets`: `UNIQUE (asset_id, owner_id, type) WHERE status = 'ACTIVE' AND deleted_at IS NULL`. Um índice comum com o status como quarta coluna não serviria, porque impediria ter duas carteiras `INACTIVE` com o mesmo `ATIVO:TITULAR:TIPO` e faria falhar a desativação da segunda.
-- **Saldos**, em inteiros na menor unidade do ativo. Os três estados são mutuamente exclusivos, então o total é a soma deles:
+- **One asset per wallet.** Whoever has BRL and BTC has two wallets. This makes it easier to validate, post and reconcile.
+- **Uniqueness by `ASSET:OWNER:TYPE` among the active wallets** (planned, not yet guaranteed by the database or by the service). An owner can have several wallets of the same asset, as long as they are of different types: one `CHECKING_CUSTODY` and one `SAVINGS` in BRL, but not two `ACTIVE` `SAVINGS` in BRL. The status is part of the rule: `INACTIVE` wallets do not count, so after deactivating a wallet the owner can create another one of the same asset and type, and the history of the deactivated one is preserved. Reactivating a wallet will only be allowed if there is no other `ACTIVE` one with the same `ASSET:OWNER:TYPE`. In the database, it will be a partial unique index on `wallets`: `UNIQUE (asset_id, owner_id, type) WHERE status = 'ACTIVE' AND deleted_at IS NULL`. A regular index with the status as a fourth column would not work, because it would prevent having two `INACTIVE` wallets with the same `ASSET:OWNER:TYPE` and would make the deactivation of the second one fail.
+- **Balances**, as integers in the smallest unit of the asset. The three states are mutually exclusive, so the total is their sum:
 
-  | Saldo | Significado |
+  | Balance | Meaning |
   |---|---|
-  | `FreeBalance` | Disponível para movimentação |
-  | `ReservedBalance` | Comprometido com uma operação em andamento (ex.: agendamento, obrigação futura) |
-  | `HoldBalance` | Bloqueado temporariamente por uma restrição ou análise (ex.: disputa). Também é o estado intermediário das transferências |
+  | `FreeBalance` | Available to be moved |
+  | `ReservedBalance` | Committed to an ongoing operation (e.g. scheduling, future obligation) |
+  | `HoldBalance` | Temporarily blocked by a restriction or review (e.g. dispute). It is also the intermediate state of transfers |
 
-- Os saldos são uma **projeção**, não a fonte de verdade. Eles precisam poder ser reconstruídos a partir dos lançamentos do ledger e conciliados com eles.
-- `Type` (`WalletType`) define **para que** a carteira serve. Já `Asset.Type` define **o que** ela guarda.
+- The balances are a **projection**, not the source of truth. They must be able to be rebuilt from the ledger entries and reconciled with them.
+- `Type` (`WalletType`) defines **what** the wallet is **for**. `Asset.Type`, in turn, defines **what** it holds.
 
-  | Constante | Valor | Significado | Conta externa |
+  | Constant | Value | Meaning | External account |
   |---|---|---|---|
-  | `WALLET_CHECKING_CUSTODY` | `CHECKING_CUSTODY` | Como uma conta-corrente: depósitos, saques e transferências internas, sem rendimentos | Opcional, para receber valores |
-  | `WALLET_CHECKING_EXTERNAL` | `CHECKING_EXTERNAL` | Pagamentos para contas bancárias fora da plataforma | Obrigatória |
-  | `WALLET_SAVINGS` | `SAVINGS` | Como uma poupança: recursos que podem render, por exemplo pelo CDI | Não aceita |
-  | `WALLET_INVESTMENT` | `INVESTMENT` | Valores alocados em investimentos, travados até o resgate ou vencimento | Opcional |
-  | `WALLET_CRYPTO_CUSTODY` | `CRYPTO_CUSTODY` | Custódia de um criptoativo dentro da plataforma, sem rendimentos | Não aceita |
-  | `WALLET_CRYPTO_EXTERNAL` | `CRYPTO_EXTERNAL` | Transferências para uma carteira cripto fora da plataforma | Obrigatória (endereço cripto) |
+  | `WALLET_CHECKING_CUSTODY` | `CHECKING_CUSTODY` | Like a checking account: deposits, withdrawals and internal transfers, without yields | Optional, to receive funds |
+  | `WALLET_CHECKING_EXTERNAL` | `CHECKING_EXTERNAL` | Payments to bank accounts outside the platform | Required |
+  | `WALLET_SAVINGS` | `SAVINGS` | Like a savings account: funds that can earn yield, for example by the CDI rate | Not accepted |
+  | `WALLET_INVESTMENT` | `INVESTMENT` | Amounts allocated to investments, locked until redemption or maturity | Optional |
+  | `WALLET_CRYPTO_CUSTODY` | `CRYPTO_CUSTODY` | Custody of a crypto asset inside the platform, without yields | Not accepted |
+  | `WALLET_CRYPTO_EXTERNAL` | `CRYPTO_EXTERNAL` | Transfers to a crypto wallet outside the platform | Required (crypto address) |
 
-  A regra de conta externa é validada na criação da carteira (`walletTypeAccountRules`, em `services/wallet_validate.go`), e uma carteira inválida é rejeitada com `400`. Um `YIELD` só é aceito quando a carteira que gerou o rendimento é `SAVINGS` ou `INVESTMENT` (ver a seção 5). O bloqueio de `INVESTMENT` até o resgate e o uso das carteiras `*_EXTERNAL` ainda não existem (ver o checklist). O tipo não muda as contas contábeis usadas: todas as carteiras de um ativo usam as mesmas contas do [plano de contas](./chart-of-accounts.md).
-- `Status`: `ACTIVE` | `INACTIVE`. "Excluir" uma carteira é desativá-la, o que preserva o histórico.
-- `Version`: reservado para optimistic locking (ainda não aplicado).
-- `AccountID`: conta externa da carteira, usada como origem de depósitos e destino de saques e pagamentos. É obrigatória, opcional ou proibida conforme o `Type` (tabela acima). Uma carteira aponta para no máximo uma conta externa, e uma conta externa pode servir várias carteiras do mesmo titular.
+  The external account rule is validated on wallet creation (`walletTypeAccountRules`, in `services/wallet_validate.go`), and an invalid wallet is rejected with `400`. A `YIELD` is only accepted when the wallet that generated the yield is `SAVINGS` or `INVESTMENT` (see section 5). Locking `INVESTMENT` until redemption and using the `*_EXTERNAL` wallets do not exist yet (see the checklist). The type does not change the ledger accounts used: all wallets of an asset use the same accounts of the [chart of accounts](./chart-of-accounts.md).
+- `Status`: `ACTIVE` | `INACTIVE`. "Deleting" a wallet means deactivating it, which preserves the history.
+- `Version`: reserved for optimistic locking (not applied yet).
+- `AccountID`: external account of the wallet, used as the source of deposits and the destination of withdrawals and payments. It is required, optional or forbidden according to the `Type` (table above). A wallet points to at most one external account, and an external account can serve several wallets of the same owner.
 
-### 4.3 `Account`: conta externa
+### 4.3 `Account`: external account
 
-A conta financeira do titular **fora da plataforma**. É a origem e o destino das entradas e saídas de recursos. Está planejado mover seus dados bancários e as chaves de pagamento para uma aplicação separada (seção 6.9).
+The owner's financial account **outside the platform**. It is the source and the destination of the funds that enter and leave. The plan is to move its banking data and the payment keys to a separate application (section 6.9).
 
-- Pertence a um `Owner` (`OwnerID`) e pode estar ligada a várias carteiras dele (`wallets.account_id`). Há um índice por `owner_id` + `currency` para consultar as contas de um titular por moeda.
+- It belongs to an `Owner` (`OwnerID`) and can be linked to several of their wallets (`wallets.account_id`). There is an index on `owner_id` + `currency` to query the accounts of an owner by currency.
 
-- `Kind`: `BANK` (banco ou instituição de pagamento) ou `CRYPTO` (endereço em uma blockchain). Define quais campos são preenchidos.
-- Campos bancários: `Currency`, `InstitutionName`, `BranchCode` (agência), `AccountNumber`, `RoutingCode` (código de compensação do país), `IBAN`, `BIC/SWIFT`.
-- Campos cripto: `CryptoNetwork`, `CryptoAddress`, `CryptoMemo` (memo/tag exigido por algumas redes).
-- `CountryCode`: país da conta, do tipo `CountryCode` compartilhado com `Owner` (`US`, `BR`, `EU` ou `COUNTRY_UNKNOWN`, representado por string vazia, ex.: contas cripto).
-- **Validação** (`validateAccount`, em `services/account_validate.go`): titular com UUID válido, país conhecido (aceita `COUNTRY_UNKNOWN`) e campos conforme o `Kind`. Uma conta `BANK` exige `Currency` e `AccountNumber` ou `IBAN`, e uma conta `CRYPTO` exige `CryptoNetwork` e `CryptoAddress`. Nenhum dos tipos aceita os campos do outro. Ainda não é chamada, porque não há criação de contas externas.
+- `Kind`: `BANK` (bank or payment institution) or `CRYPTO` (address on a blockchain). It defines which fields are filled.
+- Bank fields: `Currency`, `InstitutionName`, `BranchCode` (branch), `AccountNumber`, `RoutingCode` (the country's clearing code), `IBAN`, `BIC/SWIFT`.
+- Crypto fields: `CryptoNetwork`, `CryptoAddress`, `CryptoMemo` (memo/tag required by some networks).
+- `CountryCode`: country of the account, of the `CountryCode` type shared with `Owner` (`US`, `BR`, `EU` or `COUNTRY_UNKNOWN`, represented by an empty string, e.g. crypto accounts).
+- **Validation** (`validateAccount`, in `services/account_validate.go`): owner with a valid UUID, known country (accepts `COUNTRY_UNKNOWN`) and fields according to the `Kind`. A `BANK` account requires `Currency` and `AccountNumber` or `IBAN`, and a `CRYPTO` account requires `CryptoNetwork` and `CryptoAddress`. Neither kind accepts the fields of the other. It is not called yet, because there is no creation of external accounts.
 
-### 4.4 `AccountIdentifier`: chave de pagamento
+### 4.4 `AccountIdentifier`: payment key
 
-Um apelido que endereça uma `Account` em um trilho de pagamento sem os dados bancários completos, como uma **chave PIX**.
+An alias that addresses an `Account` on a payment rail without the full banking data, such as a **PIX key**.
 
 - `Network`: `BR_PIX`, `EU_SEPA`, `US_WIRE`, `UNKNOWN`.
 - `Type`: `PERSONAL_CODE` (CPF/SSN), `CORPORATE_CODE` (CNPJ/EIN), `PHONE`, `EMAIL`, `RANDOM`.
 
-### 4.5 `Asset`: ativo
+### 4.5 `Asset`: asset
 
-Generaliza a antiga lista fixa de moedas (`USD`, `EUR`, `BRL`). Carteiras, transações, contas contábeis e lançamentos referenciam um ativo.
+Generalizes the former fixed list of currencies (`USD`, `EUR`, `BRL`). Wallets, transactions, ledger accounts and entries reference an asset.
 
-- `Type`: Moedas fiduciárias (`FIAT`) como BRL, USD e EUR; Criptomoedas (`CRYPTO`) como BTC, ETH e USDT; Ativos não respaldados (`UNBACKED`) como `POINTS`.
-- `DecimalPlaces`: a precisão do ativo. Valores são guardados como `valor × 10^DecimalPlaces` em `int64`, **nunca em float**. Exemplos: R$ 100,50 = `10050` (2 casas de precisão); 0,00000001 BTC = `1` (8 casas de precisão).
-- Valores de ativos diferentes **nunca são somados nem compensados entre si**.
+- `Type`: fiat currencies (`FIAT`) such as BRL, USD and EUR; cryptocurrencies (`CRYPTO`) such as BTC, ETH and USDT; unbacked assets (`UNBACKED`) such as `POINTS`.
+- `DecimalPlaces`: the precision of the asset. Amounts are stored as `value × 10^DecimalPlaces` in `int64`, **never as float**. Examples: R$ 100.50 = `10050` (2 decimal places); 0.00000001 BTC = `1` (8 decimal places).
+- Amounts of different assets are **never added together nor offset against each other**.
 
-### 4.6 `AssetPrice`: cotação
+### 4.6 `AssetPrice`: price
 
-Histórico de preços de um ativo (`Asset`) expresso em outro (`QuoteAsset`), por exemplo 1 BTC = R$ 350.000,00 em uma data. Serve para calcular o **valor de mercado** das carteiras sem alterar seus saldos.
+Price history of an asset (`Asset`) expressed in another one (`QuoteAsset`), for example 1 BTC = R$ 350,000.00 on a date. It is used to calculate the **market value** of the wallets without changing their balances.
 
-- `Price` é o valor de **uma unidade** do ativo na **menor unidade do `QuoteAsset`**. Em USD (2 casas), 1 BTC = US$ 95.000,00 é `9500000`. Deve ser positivo (`validateAssetPrice`, em `services/asset_price_validate.go`, que também exige os dois ativos e `RecordedAt`; ainda não é chamada, porque não há cadastro de cotações pela API).
-- O seed grava uma cotação por ativo em USD (a moeda fiduciária mais utilizada para cotações), inclusive `USD` cotado em si mesmo (`100`). `POINTS` é derivado de R$ 0,50 × cotação do BRL (US$ 0,18), ou seja `9`. Em cotações pequenas o inteiro em centavos perde precisão (BRL e POINTS).
-- **Valorização não é rendimento.** Se 1 BTC passa de R$ 300 mil para R$ 350 mil, a quantidade do titular continua igual e não há transação. Um rendimento (`YIELD`) aumenta a **quantidade** de ativos e gera lançamentos.
+- `Price` is the value of **one unit** of the asset in the **smallest unit of the `QuoteAsset`**. In USD (2 decimal places), 1 BTC = US$ 95,000.00 is `9500000`. It must be positive (`validateAssetPrice`, in `services/asset_price_validate.go`, which also requires both assets and `RecordedAt`; it is not called yet, because prices cannot be registered through the API).
+- The seed stores one price per asset in USD (the fiat currency most used for quotes), including `USD` quoted in itself (`100`). `POINTS` is derived from R$ 0.50 × the BRL price (US$ 0.18), that is, `9`. For small prices the integer in cents loses precision (BRL and POINTS).
+- **Appreciation is not yield.** If 1 BTC goes from R$ 300 thousand to R$ 350 thousand, the owner's quantity stays the same and there is no transaction. A yield (`YIELD`) increases the **quantity** of assets and generates entries.
 
-### 4.7 `Transaction`: operação de negócio
+### 4.7 `Transaction`: business operation
 
-Uma operação financeira pedida à plataforma. Ela descreve **o que** aconteceu: tipo, valor, ativo, carteiras e status. **Como** isso entra na contabilidade é responsabilidade do ledger (`LedgerTransaction` + `LedgerEntry`).
+A financial operation requested from the platform. It describes **what** happened: type, amount, asset, wallets and status. **How** it enters the accounting is the responsibility of the ledger (`LedgerTransaction` + `LedgerEntry`).
 
-- Tipos (`TransactionType`), em três grupos:
+- Types (`TransactionType`), in three groups:
 
-  | Grupo | Constante | Valor | Significado |
+  | Group | Constant | Value | Meaning |
   |---|---|---|---|
-  | Movimentações | `TRANSACTION_DEPOSIT` | `DEPOSIT` | Entrada de recursos em uma carteira, normalmente vindos de fora da plataforma |
-  | | `TRANSACTION_WITHDRAWAL` | `WITHDRAWAL` | Saída de recursos de uma carteira, normalmente para fora da plataforma |
-  | | `TRANSACTION_TRANSFER` | `TRANSFER` | Transferência entre duas carteiras da plataforma |
-  | | `TRANSACTION_REVERSAL` | `REVERSAL` | Reversão de uma transação concluída (por erro ou disputa), com o efeito inverso da original |
-  | Receitas, custos e negociação | `TRANSACTION_YIELD` | `YIELD` | Rendimento de investimentos ou de saldo remunerado. Aumenta a quantidade do ativo |
-  | | `TRANSACTION_FEE` | `FEE` | Tarifa cobrada por um serviço ou operação |
-  | | `TRANSACTION_PURCHASE` | `PURCHASE` | Compra de um ativo ou serviço, paga pela carteira de origem |
-  | | `TRANSACTION_SALE` | `SALE` | Venda de um ativo ou serviço, recebida pela carteira de destino |
-  | Mudança de estado do saldo | `TRANSACTION_RESERVE` | `RESERVE` | Reserva de saldo para uma operação agendada ou obrigação futura (livre → reservado) |
-  | | `TRANSACTION_RELEASE` | `RELEASE` | Liberação do saldo reservado (reservado → livre) |
-  | | `TRANSACTION_HOLD` | `HOLD` | Retenção de saldo por uma operação pendente ou disputa (livre → retido) |
-  | | `TRANSACTION_UNHOLD` | `UNHOLD` | Liberação do saldo retido (retido → livre) |
+  | Movements | `TRANSACTION_DEPOSIT` | `DEPOSIT` | Funds entering a wallet, usually coming from outside the platform |
+  | | `TRANSACTION_WITHDRAWAL` | `WITHDRAWAL` | Funds leaving a wallet, usually going outside the platform |
+  | | `TRANSACTION_TRANSFER` | `TRANSFER` | Transfer between two wallets of the platform |
+  | | `TRANSACTION_REVERSAL` | `REVERSAL` | Reversal of a completed transaction (due to an error or dispute), with the opposite effect of the original |
+  | Revenue, costs and trading | `TRANSACTION_YIELD` | `YIELD` | Yield from investments or from an interest-bearing balance. It increases the quantity of the asset |
+  | | `TRANSACTION_FEE` | `FEE` | Fee charged for a service or operation |
+  | | `TRANSACTION_PURCHASE` | `PURCHASE` | Purchase of an asset or service, paid by the source wallet |
+  | | `TRANSACTION_SALE` | `SALE` | Sale of an asset or service, received by the destination wallet |
+  | Balance state change | `TRANSACTION_RESERVE` | `RESERVE` | Reserve of balance for a scheduled operation or future obligation (free → reserved) |
+  | | `TRANSACTION_RELEASE` | `RELEASE` | Release of the reserved balance (reserved → free) |
+  | | `TRANSACTION_HOLD` | `HOLD` | Hold of balance due to a pending operation or dispute (free → on hold) |
+  | | `TRANSACTION_UNHOLD` | `UNHOLD` | Release of the balance on hold (on hold → free) |
 
-  As carteiras aceitas e o efeito de cada tipo nos saldos estão na seção 5. A contabilização prevista de cada tipo está em [Contabilização das operações](./chart-of-accounts.md#contabilização-das-operações).
-- Status (`TransactionStatus`): `PENDING` → `COMPLETED` | `FAILED`. Transações rejeitadas por regra de negócio também são gravadas, como `FAILED`.
-- `SourceWalletID` e `DestinationWalletID` são opcionais, porque nem toda operação tem os dois lados.
-- `ReferenceID`: identifica a operação ou evento externo que originou a transação (ex: ID da ordem de compra, ID do agendamento de um pagamento).
-- `ReversalOriginID`: a transação original, quando esta é uma reversão.
-- Uma transação concluída **nunca é editada nem excluída**. Erros são corrigidos com uma reversão.
+  The accepted wallets and the effect of each type on the balances are in section 5. The planned posting of each type is in [Posting of the operations](./chart-of-accounts.md#posting-of-the-operations).
+- Status (`TransactionStatus`): `PENDING` → `COMPLETED` | `FAILED`. Transactions rejected by a business rule are also recorded, as `FAILED`.
+- `SourceWalletID` and `DestinationWalletID` are optional, because not every operation has both sides.
+- `ReferenceID`: identifies the operation or external event that originated the transaction (e.g. purchase order ID, payment schedule ID).
+- `ReversalOriginID`: the original transaction, when this one is a reversal.
+- A completed transaction is **never edited or deleted**. Errors are corrected with a reversal.
 
-### 4.8 `LedgerAccount`: conta contábil
+### 4.8 `LedgerAccount`: ledger account
 
-Uma conta do **plano de contas**. Define como cada movimentação é classificada na contabilidade.
+An account of the **chart of accounts**. It defines how each movement is classified in the accounting.
 
-- É uma categoria contábil **persistente**, criada na configuração do plano de contas (ou quando surge uma nova necessidade contábil), e **não a cada operação**. Uma mesma conta, como "Saldo disponível dos usuários", recebe lançamentos de milhares de carteiras.
-- **Não guarda saldo.** O saldo é calculado a partir dos `LedgerEntry` dela.
-- `Type` (`LedgerAccountType`): a natureza contábil da conta.
+- It is a **persistent** accounting category, created when the chart of accounts is configured (or when a new accounting need arises), and **not on each operation**. The same account, such as "Users' available balance", receives entries from thousands of wallets.
+- **It does not store a balance.** The balance is calculated from its `LedgerEntry` records.
+- `Type` (`LedgerAccountType`): the accounting nature of the account.
 
-  | Constante | Valor | Significado | Direção normal | Classe do código |
+  | Constant | Value | Meaning | Normal direction | Code class |
   |---|---|---|---|---|
-  | `LEDGER_ACCOUNT_ASSET` | `ASSET` | Ativo: o que a plataforma possui ou custodia (ex.: reservas em bancos e em carteiras cripto) | `DEBIT` | `1` |
-  | `LEDGER_ACCOUNT_LIABILITY` | `LIABILITY` | Passivo: o que a plataforma deve (ex.: os saldos das carteiras dos titulares) | `CREDIT` | `2` |
-  | `LEDGER_ACCOUNT_EQUITY` | `EQUITY` | Patrimônio líquido: capital próprio da plataforma e resultado das conversões entre ativos | `CREDIT` | `3` |
-  | `LEDGER_ACCOUNT_REVENUE` | `REVENUE` | Receita: o que a plataforma ganha (ex.: tarifas cobradas) | `CREDIT` | `4` |
-  | `LEDGER_ACCOUNT_EXPENSE` | `EXPENSE` | Despesa: o que a plataforma gasta (ex.: rendimentos pagos e emissão de pontos) | `DEBIT` | `5` |
+  | `LEDGER_ACCOUNT_ASSET` | `ASSET` | Asset: what the platform owns or holds in custody (e.g. reserves in banks and in crypto wallets) | `DEBIT` | `1` |
+  | `LEDGER_ACCOUNT_LIABILITY` | `LIABILITY` | Liability: what the platform owes (e.g. the balances of the owners' wallets) | `CREDIT` | `2` |
+  | `LEDGER_ACCOUNT_EQUITY` | `EQUITY` | Equity: the platform's own capital and the result of conversions between assets | `CREDIT` | `3` |
+  | `LEDGER_ACCOUNT_REVENUE` | `REVENUE` | Revenue: what the platform earns (e.g. fees charged) | `CREDIT` | `4` |
+  | `LEDGER_ACCOUNT_EXPENSE` | `EXPENSE` | Expense: what the platform spends (e.g. yields paid and points issued) | `DEBIT` | `5` |
 
-  A classe é o primeiro dígito da base do código da conta (ver [Faixas de código](./chart-of-accounts.md#faixas-de-código)).
-- `NormalBalanceDirection`: o lado que **aumenta** o saldo da conta. `ASSET` e `EXPENSE` aumentam por `DEBIT`; `LIABILITY`, `EQUITY` e `REVENUE` aumentam por `CREDIT`. O campo serve para **interpretar** o saldo, não para restringir lançamentos: uma conta de ativo também recebe créditos. Ele deve ser compatível com `Type`, o que é verificado por `validateLedgerAccount` (em `services/ledger_validate.go`, junto com status, código, nome e ativo). O motivo de cada tipo crescer por um lado está na [equação contábil](#61-partidas-dobradas).
-- `Code` (único) e `Name`. Por exemplo, `2001 - Saldo disponível dos usuários`.
-- `AssetID`: cada conta contábil pertence a um único ativo. Contas com a mesma finalidade são duplicadas por ativo, e, como `Code` é único, cada cópia precisa de um código próprio (ex.: `2001-BRL`, `2001-USD`).
-- `Status`: `ACTIVE` (aceita lançamentos) | `INACTIVE`. Não muda quando operações são contabilizadas.
+  The class is the first digit of the base of the account code (see [Code ranges](./chart-of-accounts.md#code-ranges)).
+- `NormalBalanceDirection`: the side that **increases** the account balance. `ASSET` and `EXPENSE` increase by `DEBIT`; `LIABILITY`, `EQUITY` and `REVENUE` increase by `CREDIT`. The field is used to **interpret** the balance, not to restrict entries: an asset account also receives credits. It must be compatible with `Type`, which is checked by `validateLedgerAccount` (in `services/ledger_validate.go`, together with status, code, name and asset). The reason why each type grows on one side is in the [accounting equation](#61-double-entry-bookkeeping).
+- `Code` (unique) and `Name`. For example, `2001 - Users' available balance`.
+- `AssetID`: each ledger account belongs to a single asset. Accounts with the same purpose are duplicated per asset, and, since `Code` is unique, each copy needs its own code (e.g. `2001-BRL`, `2001-USD`).
+- `Status`: `ACTIVE` (accepts entries) | `INACTIVE`. It does not change when operations are posted.
 
-O plano de contas inicial (faixas de código, contas, ativos de cada conta e contabilização das operações) está em [Plano de Contas Inicial](./chart-of-accounts.md).
-Resumo das contas base:
+The initial chart of accounts (code ranges, accounts, assets of each account and posting of the operations) is in [Initial Chart of Accounts](./chart-of-accounts.md).
+Summary of the base accounts:
 
-| Código | Conta | Tipo | Saldo normal |
+| Code | Account | Type | Normal balance |
 |---|---|---|---|
-| 1001 | Reservas da plataforma | ASSET | DEBIT |
-| 2001 | Saldo disponível dos usuários | LIABILITY | CREDIT |
-| 2002 | Saldo reservado dos usuários | LIABILITY | CREDIT |
-| 2003 | Saldo retido dos usuários | LIABILITY | CREDIT |
-| 3101 | Conversão de ativos | EQUITY | CREDIT |
-| 4001 | Receita com tarifas | REVENUE | CREDIT |
-| 5001 | Despesas com rendimentos | EXPENSE | DEBIT |
-| 5002 | Despesas com programa de pontos | EXPENSE | DEBIT |
+| 1001 | Platform reserves | ASSET | DEBIT |
+| 2001 | Users' available balance | LIABILITY | CREDIT |
+| 2002 | Users' reserved balance | LIABILITY | CREDIT |
+| 2003 | Users' balance on hold | LIABILITY | CREDIT |
+| 3101 | Asset conversion | EQUITY | CREDIT |
+| 4001 | Fee revenue | REVENUE | CREDIT |
+| 5001 | Yield expenses | EXPENSE | DEBIT |
+| 5002 | Points program expenses | EXPENSE | DEBIT |
 
-### 4.9 `LedgerTransaction`: contabilização
+### 4.9 `LedgerTransaction`: posting
 
-O registro contábil de uma `Transaction`. Agrupa os lançamentos gerados por aquela operação.
+The accounting record of a `Transaction`. It groups the entries generated by that operation.
 
-- `TransactionID` é único: uma contabilização principal por operação.
-- `Status`: `PENDING` → `POSTED` | `FAILED`. Esse ciclo é independente do status da `Transaction`.
-- `PostedAt`: o momento da contabilização.
-- `ReversalOriginID`: a contabilização revertida, quando esta é uma reversão. A reversão reproduz os lançamentos originais com as direções invertidas, e o efeito líquido é zero.
-- Depois de `POSTED`, é **imutável**.
+- `TransactionID` is unique: one main posting per operation.
+- `Status`: `PENDING` → `POSTED` | `FAILED`. This cycle is independent of the `Transaction` status.
+- `PostedAt`: the moment of the posting.
+- `ReversalOriginID`: the reversed posting, when this one is a reversal. The reversal reproduces the original entries with the directions inverted, and the net effect is zero.
+- After `POSTED`, it is **immutable**.
 
-### 4.10 `LedgerEntry`: lançamento
+### 4.10 `LedgerEntry`: entry
 
-Uma linha **imutável** de débito ou crédito no livro-razão. É aqui que os **valores** ficam.
+An **immutable** debit or credit line in the ledger. This is where the **amounts** are kept.
 
-- `Amount` é sempre positivo. O lado vem de `Direction` (`DEBIT` | `CREDIT`), numa coluna única em vez de colunas separadas de débito e crédito.
-- `AssetID` deve ser o mesmo ativo da conta contábil.
-- `Sequence` dá uma ordem determinística aos lançamentos de uma mesma `LedgerTransaction`, a partir de 1. Serve para ordenação, auditoria, replay e detecção de lançamentos ausentes ou duplicados. **Não** é a ordem cronológica global do ledger.
-- `validateLedgerEntries` (em `services/ledger_validate.go`) verifica os lançamentos de uma `LedgerTransaction`, cada um com a conta contábil carregada: todos da mesma contabilização, `Amount` positivo, `Direction` válida, conta `ACTIVE` e do mesmo ativo do lançamento, e `Sequence` de 1 até o número de lançamentos, sem lacunas nem repetições (em qualquer ordem). O equilíbrio Σ débitos = Σ créditos por ativo ainda não é verificado.
-- Está planejado acrescentar uma referência à carteira afetada (`WalletID`). Assim, uma única conta contábil guarda o saldo agregado de todos os usuários, e o lançamento identifica a carteira individual.
+- `Amount` is always positive. The side comes from `Direction` (`DEBIT` | `CREDIT`), in a single column instead of separate debit and credit columns.
+- `AssetID` must be the same asset as the ledger account's.
+- `Sequence` gives a deterministic order to the entries of the same `LedgerTransaction`, starting from 1. It is used for ordering, auditing, replay and detection of missing or duplicate entries. It is **not** the global chronological order of the ledger.
+- `validateLedgerEntries` (in `services/ledger_validate.go`) checks the entries of a `LedgerTransaction`, each one with its ledger account loaded: all from the same posting, positive `Amount`, valid `Direction`, `ACTIVE` account of the same asset as the entry, and `Sequence` from 1 to the number of entries, without gaps or repetitions (in any order). The balance Σ debits = Σ credits per asset is not checked yet.
+- The plan is to add a reference to the affected wallet (`WalletID`). This way, a single ledger account holds the aggregate balance of all users, and the entry identifies the individual wallet.
 
-## 5. Conceitos implementados
+## 5. Implemented concepts
 
-- **Saldos em inteiros na menor unidade do ativo**, com três estados: livre, reservado e retido.
-- **Ativos genéricos** (fiat, cripto, sem lastro) com precisão configurável. As carteiras são criadas pelo código do ativo.
-- **Seed de ativos e cotações** (`make seed`): BRL, USD, EUR, BTC, ETH, USDT e POINTS com uma cotação em USD cada, idempotente e separado das migrações de schema.
-- **Seed do plano de contas inicial** (`make seed`): 47 `LedgerAccount` (uma conta base por ativo, código `BASE-ATIVO`, todas `ACTIVE`), idempotente por `code` e conforme [Plano de Contas Inicial](./chart-of-accounts.md).
-- **Cada carteira guarda um único ativo** e é ligada a um titular. O titular é criado automaticamente quando não existe, e seu documento é único.
-- **Validação do titular**: tipo, país e documento (CPF/CNPJ numéricos ou alfanuméricos, com dígitos verificadores; SSN/EIN), com `400` para um titular inválido (seção 4.1).
-- **Validações prontas para as próximas funcionalidades**: conta externa por `Kind`, cotação positiva, compatibilidade entre `NormalBalanceDirection` e `Type`, e lançamentos (conta ativa, mesmo ativo e `Sequence` sem lacunas). Ainda não são chamadas, porque esses fluxos não existem.
-- **Seis tipos de carteira** (`WalletType`), com a regra de conta externa de cada tipo validada na criação: obrigatória em `CHECKING_EXTERNAL` e `CRYPTO_EXTERNAL`, proibida em `SAVINGS` e `CRYPTO_CUSTODY`, opcional em `CHECKING_CUSTODY` e `INVESTMENT`.
-- **Novas carteiras começam com saldos zerados.** "Excluir" é desativar (`INACTIVE`), e o soft delete preserva o histórico.
-- **Validações de transação**: tipo suportado, valor positivo, carteiras aceitas pelo tipo, carteiras distintas, ativas e do mesmo ativo, e saldo suficiente. As carteiras podem ser de tipos e titulares diferentes, mas um `YIELD` precisa ser gerado por uma carteira `SAVINGS` ou `INVESTMENT`: a origem, quando informada (o rendimento pode então ser creditado em uma carteira de outro tipo), ou o destino.
-- **Transferência em duas etapas via retenção**: origem livre → origem retida → destino retido → destino livre. Isso impede que uma transferência fique pela metade.
-- **Carteiras e efeito de cada tipo de transação** (`transactionWalletRules` e `applyTransaction`):
+- **Balances as integers in the smallest unit of the asset**, with three states: free, reserved and on hold.
+- **Generic assets** (fiat, crypto, unbacked) with configurable precision. Wallets are created by the asset code.
+- **Asset and price seed** (`make seed`): BRL, USD, EUR, BTC, ETH, USDT and POINTS with one USD price each, idempotent and separate from the schema migrations.
+- **Initial chart of accounts seed** (`make seed`): 47 `LedgerAccount` records (one base account per asset, code `BASE-ASSET`, all `ACTIVE`), idempotent by `code` and according to the [Initial Chart of Accounts](./chart-of-accounts.md).
+- **Each wallet holds a single asset** and is linked to an owner. The owner is created automatically when it does not exist, and its document is unique.
+- **Owner validation**: type, country and document (numeric or alphanumeric CPF/CNPJ, with check digits; SSN/EIN), with `400` for an invalid owner (section 4.1).
+- **Validations ready for the next features**: external account by `Kind`, positive price, compatibility between `NormalBalanceDirection` and `Type`, and entries (active account, same asset and `Sequence` without gaps). They are not called yet, because these flows do not exist.
+- **Six wallet types** (`WalletType`), with the external account rule of each type validated on creation: required in `CHECKING_EXTERNAL` and `CRYPTO_EXTERNAL`, forbidden in `SAVINGS` and `CRYPTO_CUSTODY`, optional in `CHECKING_CUSTODY` and `INVESTMENT`.
+- **New wallets start with zero balances.** "Deleting" means deactivating (`INACTIVE`), and the soft delete preserves the history.
+- **Transaction validations**: supported type, positive amount, wallets accepted by the type, distinct and active wallets of the same asset, and sufficient balance. The wallets can be of different types and owners, but a `YIELD` must be generated by a `SAVINGS` or `INVESTMENT` wallet: the source, when informed (the yield can then be credited to a wallet of another type), or the destination.
+- **Two-step transfer via hold**: source free → source on hold → destination on hold → destination free. This prevents a transfer from being left halfway.
+- **Wallets and effect of each transaction type** (`transactionWalletRules` and `applyTransaction`):
 
-  | Tipo | Origem | Destino | Efeito |
+  | Type | Source | Destination | Effect |
   |---|---|---|---|
-  | `DEPOSIT` | não aceita | obrigatória | destino: livre += valor |
-  | `WITHDRAWAL` | obrigatória | não aceita | origem: livre −= valor |
-  | `TRANSFER` | obrigatória | obrigatória | origem → destino (saldo livre) |
-  | `YIELD` | opcional (carteira que gerou o rendimento; não é debitada) | obrigatória | destino: livre += valor |
-  | `SALE` | opcional (comprador) | obrigatória | transferência ou só crédito no destino |
-  | `FEE`, `PURCHASE` | obrigatória | opcional (receita ou vendedor) | transferência ou só débito na origem |
-  | `RESERVE` / `RELEASE` | obrigatória | não aceita | livre ↔ reservado |
-  | `HOLD` / `UNHOLD` | obrigatória | não aceita | livre ↔ retido |
+  | `DEPOSIT` | not accepted | required | destination: free += amount |
+  | `WITHDRAWAL` | required | not accepted | source: free −= amount |
+  | `TRANSFER` | required | required | source → destination (free balance) |
+  | `YIELD` | optional (wallet that generated the yield; not debited) | required | destination: free += amount |
+  | `SALE` | optional (buyer) | required | transfer or only a credit to the destination |
+  | `FEE`, `PURCHASE` | required | optional (revenue or seller) | transfer or only a debit from the source |
+  | `RESERVE` / `RELEASE` | required | not accepted | free ↔ reserved |
+  | `HOLD` / `UNHOLD` | required | not accepted | free ↔ on hold |
 
-- **Reversão de transações** (`REVERSAL`): exige `reversalOriginId` e uma original `COMPLETED` que não seja reversão nem tenha sido revertida. O valor é o mesmo da original. A reversão troca origem e destino (nas mudanças de estado do saldo, mantém a carteira; na de `YIELD`, deixa de fora a carteira geradora, que nunca foi debitada) e aplica o efeito inverso. A ligação com a original fica em `ReversalOriginID`.
-- **Concorrência**: as carteiras são travadas com `SELECT ... FOR UPDATE`, sempre na mesma ordem de ID, e a transação original de uma reversão também é travada. Isso evita saldos inconsistentes, deadlocks e reversões duplicadas. Foi testado com transferências concorrentes contra o PostgreSQL.
-- **Atomicidade**: travamento das carteiras, validação, atualização dos saldos e gravação da transação acontecem numa única transação de banco. Uma transação rejeitada depois de carregar as carteiras é gravada como `FAILED` nessa mesma transação de banco, sem alterar os saldos.
-- **Transação completa pela API**: `AssetID` vem das carteiras, e `Description`, `ReferenceID` e `ReversalOriginID` são informados na requisição. Os erros viram `400` (inválida), `404` (carteira inexistente) e `422` (saldo insuficiente).
-- **Entidades contábeis, de ativos, de cotações e de contas externas** modeladas no domínio e mapeadas no banco.
-- **Repositório genérico** com filtros por exemplo, joins e transações (`WithDB`).
-- **Migrações com Atlas** geradas a partir dos modelos GORM e sincronizadas com eles.
-- **Constraints no banco**: `CHECK` de valor positivo (`transactions.amount`, `ledger_entries.amount`), de saldos não negativos (`wallets`) e de direção válida (`ledger_entries.direction`), além de `UNIQUE (ledger_transaction_id, sequence)`.
-- **Observabilidade**: log estruturado de cada requisição e resposta (parâmetros, corpo, IP, `requestId`, status, duração) e logs com contexto por handler.
-- **Configuração por variáveis de ambiente**, Docker Compose (PostgreSQL e Redis) e Makefile.
-- **Testes unitários** das operações de saldo da carteira (inclusive erros), do efeito e da reversão de cada tipo de transação, da preservação dos saldos quando falta saldo e da validação da entrada e das carteiras de cada tipo.
+- **Transaction reversal** (`REVERSAL`): requires `reversalOriginId` and a `COMPLETED` original that is not a reversal and has not been reversed. The amount is the same as the original. The reversal swaps source and destination (in balance state changes, it keeps the wallet; in the reversal of a `YIELD`, it leaves out the generating wallet, which was never debited) and applies the opposite effect. The link to the original is in `ReversalOriginID`.
+- **Concurrency**: the wallets are locked with `SELECT ... FOR UPDATE`, always in the same ID order, and the original transaction of a reversal is also locked. This avoids inconsistent balances, deadlocks and duplicate reversals. It was tested with concurrent transfers against PostgreSQL.
+- **Atomicity**: wallet locking, validation, balance updates and the recording of the transaction happen in a single database transaction. A transaction rejected after loading the wallets is recorded as `FAILED` in that same database transaction, without changing the balances.
+- **Complete transaction through the API**: `AssetID` comes from the wallets, and `Description`, `ReferenceID` and `ReversalOriginID` are informed in the request. Errors become `400` (invalid), `404` (wallet not found) and `422` (insufficient balance).
+- **Accounting, asset, price and external account entities** modeled in the domain and mapped in the database.
+- **Generic repository** with filters by example, joins and transactions (`WithDB`).
+- **Atlas migrations** generated from the GORM models and in sync with them.
+- **Database constraints**: `CHECK` for positive amounts (`transactions.amount`, `ledger_entries.amount`), non-negative balances (`wallets`) and valid direction (`ledger_entries.direction`), in addition to `UNIQUE (ledger_transaction_id, sequence)`.
+- **Observability**: structured log of each request and response (parameters, body, IP, `requestId`, status, duration) and logs with context per handler.
+- **Configuration by environment variables**, Docker Compose (PostgreSQL and Redis) and Makefile.
+- **Unit tests** of the wallet balance operations (including errors), of the effect and reversal of each transaction type, of the preservation of the balances when the balance is insufficient and of the validation of the input and the wallets of each type.
 
-## 6. Conceitos planejados (não implementados)
+## 6. Planned concepts (not implemented)
 
-### 6.1 Partidas dobradas
+### 6.1 Double-entry bookkeeping
 
-Toda movimentação registra **pelo menos dois lançamentos**, e em cada transação **Σ débitos = Σ créditos, por ativo**.
+Every movement records **at least two entries**, and in each transaction **Σ debits = Σ credits, per asset**.
 
-| Categoria | Aumenta com | Diminui com |
+| Category | Increases with | Decreases with |
 |---|---|---|
-| Ativo, Despesa | Débito | Crédito |
-| Passivo, Patrimônio líquido, Receita | Crédito | Débito |
+| Asset, Expense | Debit | Credit |
+| Liability, Equity, Revenue | Credit | Debit |
 
-O saldo de uma conta contábil é **Débitos − Créditos** quando o saldo normal é `DEBIT`, e **Créditos − Débitos** quando é `CREDIT`.
+The balance of a ledger account is **Debits − Credits** when the normal balance is `DEBIT`, and **Credits − Debits** when it is `CREDIT`.
 
-#### Equação contábil
+#### Accounting equation
 
-**Débito e crédito são os dois lados de um lançamento** (débito à esquerda, crédito à direita), e não sinônimos de "diminuir" e "aumentar". O efeito de cada lado depende de onde a conta fica na equação contábil:
-
-```
-Ativo = Passivo + Patrimônio líquido
-```
-
-Receitas aumentam o patrimônio líquido e despesas o reduzem. Levando as duas para a equação:
+**Debit and credit are the two sides of an entry** (debit on the left, credit on the right), and not synonyms of "decrease" and "increase". The effect of each side depends on where the account sits in the accounting equation:
 
 ```
-Ativo + Despesas = Passivo + Patrimônio líquido + Receitas
- (lado do débito)          (lado do crédito)
+Assets = Liabilities + Equity
 ```
 
-- As contas do lado esquerdo (`ASSET`, `EXPENSE`) aumentam com débito.
-- As contas do lado direito (`LIABILITY`, `EQUITY`, `REVENUE`) aumentam com crédito.
-- Receita e despesa ficam em lados opostos porque têm efeitos opostos no patrimônio líquido.
-- Como cada transação lança o mesmo valor nos dois lados (Σ débitos = Σ créditos), a equação nunca deixa de fechar.
+Revenue increases equity and expenses reduce it. Bringing both into the equation:
 
-Na plataforma, o lado de cada conta fica assim:
+```
+Assets + Expenses = Liabilities + Equity + Revenue
+   (debit side)            (credit side)
+```
 
-| Lado | Conta | Representa |
+- The accounts on the left side (`ASSET`, `EXPENSE`) increase with a debit.
+- The accounts on the right side (`LIABILITY`, `EQUITY`, `REVENUE`) increase with a credit.
+- Revenue and expense are on opposite sides because they have opposite effects on equity.
+- Since each transaction posts the same amount on both sides (Σ debits = Σ credits), the equation always holds.
+
+On the platform, the side of each account is as follows:
+
+| Side | Account | Represents |
 |---|---|---|
-| Esquerdo | `1001` Reservas da plataforma (ativo) | O dinheiro que bancos e custódias guardam para a plataforma |
-| Direito | `2001`–`2003` Saldos dos usuários (passivo) | O que a plataforma deve aos titulares |
-| Direito | `4001` Receita com tarifas | O que a plataforma ganha, que aumenta o patrimônio líquido |
-| Esquerdo | `5001` e `5002` Despesas | O que a plataforma gasta, que reduz o patrimônio líquido |
+| Left | `1001` Platform reserves (asset) | The money that banks and custodians keep for the platform |
+| Right | `2001`–`2003` Users' balances (liability) | What the platform owes to the owners |
+| Right | `4001` Fee revenue | What the platform earns, which increases equity |
+| Left | `5001` and `5002` Expenses | What the platform spends, which reduces equity |
 
-O mesmo lado pode aumentar uma conta e diminuir outra. Quem decide é o tipo da conta:
+The same side can increase one account and decrease another. The account type is what decides:
 
-| Operação | Débito | Crédito | Efeito |
+| Operation | Debit | Credit | Effect |
 |---|---|---|---|
-| Depósito de R$ 100 | `1001` (ativo) | `2001` (passivo) | As duas **aumentam**: a plataforma tem mais dinheiro e deve mais ao titular |
-| Saque de R$ 30 | `2001` (passivo) | `1001` (ativo) | As duas **diminuem** |
-| Tarifa de R$ 2 | `2001` (passivo) | `4001` (receita) | O que é devido ao titular diminui, e a receita aumenta |
-| Rendimento de R$ 5 | `5001` (despesa) | `2001` (passivo) | A despesa aumenta, e o que é devido ao titular aumenta |
+| Deposit of R$ 100 | `1001` (asset) | `2001` (liability) | Both **increase**: the platform has more money and owes more to the owner |
+| Withdrawal of R$ 30 | `2001` (liability) | `1001` (asset) | Both **decrease** |
+| Fee of R$ 2 | `2001` (liability) | `4001` (revenue) | What is owed to the owner decreases, and revenue increases |
+| Yield of R$ 5 | `5001` (expense) | `2001` (liability) | The expense increases, and what is owed to the owner increases |
 
-A posição dos ativos no lado do débito é uma **convenção histórica** das partidas dobradas, que antes se chamavam "Deve" (débito) e "Haver" (crédito). Na página de cada pessoa, o débito registrava o que ela devia ao comerciante (um direito dele, ou seja, um ativo), e o crédito registrava o que ela entregou a ele (uma dívida dele, ou seja, um passivo). O sistema funcionaria com os lados invertidos: o que importa é que fiquem opostos e que os dois lados sempre fechem.
+The position of assets on the debit side is a **historical convention** of double-entry bookkeeping, whose sides used to be called "Deve" (debit, "owes") and "Haver" (credit, "to have") in Portuguese. On each person's page, the debit recorded what they owed to the merchant (a right of the merchant, that is, an asset), and the credit recorded what they handed over to the merchant (a debt of the merchant, that is, a liability). The system would work with the sides inverted: what matters is that they are opposite and that both sides always match.
 
-Por isso um depósito é um **crédito** no saldo do titular, assim como o "crédito na conta" do extrato bancário. Do ponto de vista da plataforma, o saldo do titular é uma dívida com ele, e o passivo aumenta com crédito.
+That is why a deposit is a **credit** to the owner's balance, just like the "account credit" in a bank statement. From the platform's point of view, the owner's balance is a debt to them, and liabilities increase with a credit.
 
-Regras: equilíbrio, atomicidade, imutabilidade, reversão (em vez de edição), separação por ativo e rastreabilidade (todo lançamento pertence a uma transação identificável).
+Rules: balance, atomicity, immutability, reversal (instead of editing), separation by asset and traceability (every entry belongs to an identifiable transaction).
 
-Contabilização prevista para cada operação:
+Planned posting for each operation:
 
-| Operação | Débito | Crédito |
+| Operation | Debit | Credit |
 |---|---|---|
-| Depósito de R$ 100 | 1001 Reservas da plataforma | 2001 Disponível (carteira do João) |
-| Saque de R$ 30 | 2001 Disponível (carteira do João) | 1001 Reservas da plataforma |
-| Transferência João → Maria | 2001 Disponível (João) | 2001 Disponível (Maria) |
-| Reserva | 2001 Disponível (João) | 2002 Reservado (João) |
-| Confirmação da reserva | 2002 Reservado (João) | 2001 Disponível (Maria) |
-| Rendimento de R$ 50 | 5001 Despesas com rendimentos | 2001 Disponível (João) |
-| Tarifa | 2001 Disponível (João) | 4001 Receita com tarifas |
+| Deposit of R$ 100 | 1001 Platform reserves | 2001 Available (João's wallet) |
+| Withdrawal of R$ 30 | 2001 Available (João's wallet) | 1001 Platform reserves |
+| Transfer João → Maria | 2001 Available (João) | 2001 Available (Maria) |
+| Reserve | 2001 Available (João) | 2002 Reserved (João) |
+| Confirmation of the reserve | 2002 Reserved (João) | 2001 Available (Maria) |
+| Yield of R$ 50 | 5001 Yield expenses | 2001 Available (João) |
+| Fee | 2001 Available (João) | 4001 Fee revenue |
 
-A contrapartida real de um rendimento depende da origem econômica dele. Pode ser uma obrigação, uma conta de liquidação etc., não necessariamente uma despesa. A recomendação é ter **contas contábeis separadas por estado de saldo** (disponível, reservado e retido), para facilitar a conciliação.
+The real counterpart of a yield depends on its economic origin. It can be an obligation, a settlement account etc., not necessarily an expense. The recommendation is to have **separate ledger accounts per balance state** (available, reserved and on hold), to make reconciliation easier.
 
-### 6.2 Reversões contábeis
+### 6.2 Accounting reversals
 
-- Só transações contabilizadas podem ser revertidas, e **uma única vez**.
-- A reversão cria uma nova `Transaction` (`REVERSAL`) e uma nova `LedgerTransaction`, com os lançamentos invertidos. As duas ficam ligadas por `ReversalOriginID`. A original fica intacta.
-- Campos que podem ser acrescentados: `ReversedBy` e `ReversalReason`.
-- **Reversão não é cancelamento.** Uma transação pendente é cancelada liberando o valor reservado (status `CANCELLED`). Uma transação contabilizada precisa de reversão.
+- Only posted transactions can be reversed, and **only once**.
+- The reversal creates a new `Transaction` (`REVERSAL`) and a new `LedgerTransaction`, with the entries inverted. Both are linked by `ReversalOriginID`. The original remains intact.
+- Fields that may be added: `ReversedBy` and `ReversalReason`.
+- **Reversal is not cancellation.** A pending transaction is cancelled by releasing the reserved amount (status `CANCELLED`). A posted transaction needs a reversal.
 
-### 6.3 Idempotência
+### 6.3 Idempotency
 
-Uma entidade `IdempotencyKey` (`Key`, `OwnerID`, `Operation`, `RequestHash`, `TransactionID`, `Status` `PROCESSING|COMPLETED|FAILED`, `Response`, `ExpiresAt`) com `UNIQUE(owner_id, operation, key)`.
+An `IdempotencyKey` entity (`Key`, `OwnerID`, `Operation`, `RequestHash`, `TransactionID`, `Status` `PROCESSING|COMPLETED|FAILED`, `Response`, `ExpiresAt`) with `UNIQUE(owner_id, operation, key)`.
 
-- Se a chave já existe e está concluída, a resposta anterior é devolvida.
-- Se a chave já existe com um `RequestHash` diferente, a requisição é rejeitada.
-- A chave e a transação financeira são gravadas de forma atômica.
+- If the key already exists and is completed, the previous response is returned.
+- If the key already exists with a different `RequestHash`, the request is rejected.
+- The key and the financial transaction are recorded atomically.
 
-O plano é começar pela criação de transações.
+The plan is to start with transaction creation.
 
-### 6.4 Concorrência
+### 6.4 Concurrency
 
-- O bloqueio pessimista já está implementado (ver seção 5).
-- Usar optimistic locking com `Wallet.Version` como complemento.
-- Usar `SERIALIZABLE` só onde necessário, com política de retry. As constraints `CHECK` e `UNIQUE` básicas já existem (ver seção 5).
-- Testar transferências simultâneas.
+- Pessimistic locking is already implemented (see section 5).
+- Use optimistic locking with `Wallet.Version` as a complement.
+- Use `SERIALIZABLE` only where necessary, with a retry policy. The basic `CHECK` and `UNIQUE` constraints already exist (see section 5).
+- Test simultaneous transfers.
 
-### 6.5 Conciliação e reconstrução de saldos
+### 6.5 Reconciliation and balance reconstruction
 
-- **Equilíbrio**: validar Σ débitos − Σ créditos = 0 por ativo em cada contabilização.
-- **Conciliação** (`ReconciliationService`): comparar os saldos materializados (livre, reservado, retido) com os saldos calculados pelo ledger, gerar relatórios de divergência e **não** corrigir nada automaticamente.
-- **Reconstrução** (`BalanceReconstructionService`): recalcular o saldo de uma conta ou carteira a partir dos lançamentos, ordenados e interpretados pelo saldo normal, inclusive em uma data passada.
-- **Snapshots** (`BalanceSnapshot`: `LedgerAccountID`, ativo, saldos de débito e crédito, `LastEntrySequence`) para acelerar reconstruções. Snapshots e saldos materializados são **projeções** e nunca substituem os lançamentos.
+- **Balance**: validate Σ debits − Σ credits = 0 per asset in each posting.
+- **Reconciliation** (`ReconciliationService`): compare the materialized balances (free, reserved, on hold) with the balances calculated by the ledger, generate divergence reports and **not** correct anything automatically.
+- **Reconstruction** (`BalanceReconstructionService`): recalculate the balance of an account or wallet from the entries, ordered and interpreted by the normal balance, including at a past date.
+- **Snapshots** (`BalanceSnapshot`: `LedgerAccountID`, asset, debit and credit balances, `LastEntrySequence`) to speed up reconstructions. Snapshots and materialized balances are **projections** and never replace the entries.
 
-### 6.6 Auditoria imutável
+### 6.6 Immutable audit
 
-- Uma entidade `AuditLog` (`ActorID`, `EventType`, `EntityType`, `EntityID`, `Payload`, `PreviousHash`, `EventHash`, `CreatedAt`), com eventos como `WALLET_CREATED`, `TRANSACTION_COMPLETED`, `TRANSACTION_REVERSED` e `LEDGER_ENTRY_POSTED`.
-- **Hash chaining**: Hₙ = SHA256(Hₙ₋₁ + eventoₙ), calculado sobre uma representação canônica do evento.
-- Proibir `UPDATE`/`DELETE` em lançamentos contabilizados e em eventos de auditoria, com permissões específicas no banco.
-- Publicar **checkpoints** dos hashes, assinados ou ancorados em blockchain, para detectar a reescrita da cadeia inteira.
-- Nunca incluir CPF, CNPJ, senhas ou chaves nos eventos públicos.
+- An `AuditLog` entity (`ActorID`, `EventType`, `EntityType`, `EntityID`, `Payload`, `PreviousHash`, `EventHash`, `CreatedAt`), with events such as `WALLET_CREATED`, `TRANSACTION_COMPLETED`, `TRANSACTION_REVERSED` and `LEDGER_ENTRY_POSTED`.
+- **Hash chaining**: Hₙ = SHA256(Hₙ₋₁ + eventₙ), calculated over a canonical representation of the event.
+- Forbid `UPDATE`/`DELETE` on posted entries and on audit events, with specific permissions in the database.
+- Publish **checkpoints** of the hashes, signed or anchored on a blockchain, to detect the rewriting of the whole chain.
+- Never include CPF, CNPJ, passwords or keys in public events.
 
-### 6.7 Rendimentos e valorização
+### 6.7 Yields and appreciation
 
-- Suportar os dois tipos, **em registros separados**:
-  - **Rendimento por quantidade**: transação `YIELD` com lançamentos.
-  - **Valorização de mercado**: calculada com `AssetPrice`, sem lançamentos.
+- Support both types, **in separate records**:
+  - **Yield by quantity**: `YIELD` transaction with entries.
+  - **Market appreciation**: calculated with `AssetPrice`, without entries.
 
-### 6.8 Integração com o serviço Payments
+### 6.8 Integration with the Payments service
 
-Um dos próximos passos é integrar o Ledger com o **Payments**, um serviço separado que vai gerenciar as integrações com os diferentes meios e plataformas de pagamento:
+One of the next steps is to integrate the Ledger with **Payments**, a separate service that will manage the integrations with the different payment methods and platforms:
 
 - PIX;
-- cartões de crédito e débito;
-- transferências bancárias (ex.: SEPA, wire, TED, DOC...);
-- carteiras de criptoativos.
+- credit and debit cards;
+- bank transfers (e.g. SEPA, wire, TED, DOC...);
+- crypto asset wallets.
 
-Divisão de responsabilidades:
+Division of responsibilities:
 
-| Sistema | Responsabilidade |
+| System | Responsibility |
 |---|---|
-| Ledger | Carteiras, saldos, regras das transações e contabilização. Continua sendo a fonte de verdade financeira e não conhece o protocolo de cada meio de pagamento |
-| Payments | Comunicação com bancos, processadoras de cartão e redes cripto: iniciar cobranças e pagamentos, acompanhar sua situação e informar o resultado ao Ledger |
+| Ledger | Wallets, balances, transaction rules and posting. It remains the financial source of truth and does not know the protocol of each payment method |
+| Payments | Communication with banks, card processors and crypto networks: start charges and payments, follow their status and report the result to the Ledger |
 
-Fluxos previstos:
+Planned flows:
 
-- **Entrada** (`DEPOSIT`): o Payments confirma o recebimento, e o Ledger credita a carteira.
-- **Saída** (`WITHDRAWAL` e os pagamentos das carteiras `CHECKING_EXTERNAL` e `CRYPTO_EXTERNAL`): o Ledger reserva o saldo e pede o pagamento ao Payments. Na confirmação, o saldo reservado é debitado. Na falha, é liberado.
-- **Estorno**: um pagamento devolvido ou contestado (ex.: chargeback de cartão) gera uma `REVERSAL`, e a transação original não é editada.
+- **Inbound** (`DEPOSIT`): Payments confirms the receipt, and the Ledger credits the wallet.
+- **Outbound** (`WITHDRAWAL` and the payments of the `CHECKING_EXTERNAL` and `CRYPTO_EXTERNAL` wallets): the Ledger reserves the balance and requests the payment from Payments. On confirmation, the reserved balance is debited. On failure, it is released.
+- **Refund**: a returned or disputed payment (e.g. card chargeback) generates a `REVERSAL`, and the original transaction is not edited.
 
-O que o Ledger precisa ter para isso:
+What the Ledger needs to have for this:
 
-- Transações que ficam `PENDING` até a confirmação externa e podem ser canceladas (`CANCELLED`). Hoje toda transação é concluída ou rejeitada na própria requisição.
-- As contas de valores em liquidação (`11xx`) do [plano de contas](./chart-of-accounts.md#fora-do-plano-inicial).
-- Idempotência (seção 6.3), porque a mesma confirmação pode chegar mais de uma vez.
-- Uma ligação com o pagamento externo. `ReferenceID` já pode guardar o identificador gerado pelo Payments.
-- Conciliação entre as transações do Ledger e os pagamentos do Payments.
+- Transactions that stay `PENDING` until the external confirmation and can be cancelled (`CANCELLED`). Today every transaction is completed or rejected in the request itself.
+- The accounts for amounts in settlement (`11xx`) of the [chart of accounts](./chart-of-accounts.md#outside-the-initial-chart).
+- Idempotency (section 6.3), because the same confirmation may arrive more than once.
+- A link to the external payment. `ReferenceID` can already store the identifier generated by Payments.
+- Reconciliation between the Ledger transactions and the Payments payments.
 
-O Ledger não deve receber nem guardar dados de cartão.
+The Ledger must not receive or store card data.
 
-A definir: a forma de comunicação (HTTP, eventos ou os dois), a autenticação entre os serviços e o que acontece quando o Payments fica sem resposta.
+To be defined: the form of communication (HTTP, events or both), the authentication between the services and what happens when Payments does not respond.
 
-### 6.9 Dados pessoais e bancários em uma aplicação separada
+### 6.9 Personal and banking data in a separate application
 
-A ideia é tirar do Ledger os dados pessoais dos titulares e os dados bancários das contas, guardando-os em **outra aplicação, com um banco de dados separado e os dados criptografados com base em um salt e um secret**. Assim, um vazamento do banco do Ledger não expõe quem são os titulares, e o ledger pode ser auditado sem dados pessoais. O nome dessa aplicação ainda não foi definido.
+The idea is to take the owners' personal data and the accounts' banking data out of the Ledger, keeping them in **another application, with a separate database and the data encrypted based on a salt and a secret**. This way, a leak of the Ledger database does not expose who the owners are, and the ledger can be audited without personal data. The name of this application has not been defined yet.
 
-| Dado | Hoje no Ledger | Planejado |
+| Data | Today in the Ledger | Planned |
 |---|---|---|
-| Documento do titular | `Owner.UniqueIdentifier`, em texto puro | Na aplicação separada, criptografado. O Ledger guarda só uma referência opaca |
-| Dados bancários e cripto da conta externa | Campos bancários e cripto de `Account`, em texto puro | Na aplicação separada, criptografados. O Ledger guarda só a referência da conta |
-| Chaves de pagamento (CPF, telefone, e-mail) | `AccountIdentifier.Value`, em texto puro | Na aplicação separada, criptografadas |
-| Tipo e país do titular, carteiras, saldos e transações | Ledger | Continuam no Ledger |
+| Owner's document | `Owner.UniqueIdentifier`, in plain text | In the separate application, encrypted. The Ledger keeps only an opaque reference |
+| Banking and crypto data of the external account | Bank and crypto fields of `Account`, in plain text | In the separate application, encrypted. The Ledger keeps only the account reference |
+| Payment keys (CPF, phone, e-mail) | `AccountIdentifier.Value`, in plain text | In the separate application, encrypted |
+| Owner type and country, wallets, balances and transactions | Ledger | Remain in the Ledger |
 
-Como proteger os dados:
+How to protect the data:
 
-- **Secret**: valor secreto da aplicação, guardado fora do banco (variável de ambiente ou cofre de segredos) e nunca gravado junto com os dados. Quem obtém só o banco não consegue ler os dados.
-- **Salt**: valor aleatório por registro, guardado junto com ele. Não é secreto. Faz com que o mesmo documento gere resultados diferentes e que cada registro tenha a própria chave.
-- **Criptografia**: a chave de cada registro é derivada do secret e do salt (ex.: HKDF), e o dado é cifrado com um algoritmo autenticado (ex.: AES-256-GCM, com um nonce novo a cada gravação). Precisa ser reversível, porque os dados bancários são lidos para fazer pagamentos. Um hash com salt não serviria.
-- **Busca e unicidade**: como o salt muda a cada registro, o dado cifrado não serve para procurar um titular nem para impedir duplicados. Para isso, é guardado também um HMAC determinístico de `PAÍS:TIPO:DOCUMENTO`, com um secret diferente do da criptografia e índice único. Sem o secret, o HMAC não pode ser testado contra todos os CPFs possíveis, o que um hash simples permitiria.
-- **Troca de secret**: cada registro guarda a versão do secret usado, para que ele possa ser trocado aos poucos.
-- **Acesso**: só serviços autorizados leem os dados, e cada leitura é registrada em auditoria.
+- **Secret**: a secret value of the application, kept outside the database (environment variable or secret vault) and never stored together with the data. Whoever obtains only the database cannot read the data.
+- **Salt**: a random value per record, stored together with it. It is not secret. It makes the same document generate different results and gives each record its own key.
+- **Encryption**: the key of each record is derived from the secret and the salt (e.g. HKDF), and the data is encrypted with an authenticated algorithm (e.g. AES-256-GCM, with a new nonce on each write). It must be reversible, because the banking data is read to make payments. A salted hash would not work.
+- **Lookup and uniqueness**: since the salt changes on each record, the encrypted data cannot be used to look up an owner or to prevent duplicates. For this, a deterministic HMAC of `COUNTRY:TYPE:DOCUMENT` is also stored, with a secret different from the encryption one and a unique index. Without the secret, the HMAC cannot be tested against all possible CPFs, which a simple hash would allow.
+- **Secret rotation**: each record stores the version of the secret used, so that it can be rotated gradually.
+- **Access**: only authorized services read the data, and each read is recorded in the audit.
 
-Impacto no Ledger:
+Impact on the Ledger:
 
-- A validação do documento (`validateOwner`) e o uso de `UniqueIdentifier` na busca do titular mudam de lugar ou passam a usar a referência opaca.
-- O corpo das requisições é gravado nos logs (`requestLogger`), inclusive o documento enviado na criação da carteira. Ele precisa ser mascarado, senão os logs continuam expondo os dados.
-- Os titulares, as contas e as chaves já cadastrados precisam ser migrados, e as colunas em texto puro, removidas.
+- The document validation (`validateOwner`) and the use of `UniqueIdentifier` in the owner lookup move elsewhere or start using the opaque reference.
+- The request body is written to the logs (`requestLogger`), including the document sent on wallet creation. It must be masked, otherwise the logs keep exposing the data.
+- The owners, accounts and keys already registered must be migrated, and the plain text columns removed.
 
-A definir: o nome da aplicação, se o Payments lê os dados direto dela ou por meio do Ledger, como os secrets são guardados e trocados, e como excluir os dados de um titular (LGPD/GDPR) sem perder o histórico financeiro.
+To be defined: the name of the application, whether Payments reads the data directly from it or through the Ledger, how the secrets are stored and rotated, and how to delete an owner's data (LGPD/GDPR) without losing the financial history.
 
-### 6.10 Fases posteriores
+### 6.10 Later phases
 
-- **Identidade**: login por CPF/CNPJ e senha com hash seguro (OWASP), sessões, autorização por carteira e privacidade do histórico. A proteção do documento está na seção 6.9.
-- **Criptografia e blockchain**: assinaturas (Ed25519), consenso (referências: Hyperledger Fabric, CometBFT, Ethereum), um ledger auditável publicamente sem dados pessoais e integração com redes cripto.
-- **Escala**: Kafka ou processamento assíncrono, particionamento, replicação, SQL distribuído (CockroachDB), base analítica (ClickHouse) e testes de carga.
+- **Identity**: login by CPF/CNPJ and password with a secure hash (OWASP), sessions, authorization per wallet and history privacy. The protection of the document is in section 6.9.
+- **Cryptography and blockchain**: signatures (Ed25519), consensus (references: Hyperledger Fabric, CometBFT, Ethereum), a publicly auditable ledger without personal data and integration with crypto networks.
+- **Scale**: Kafka or asynchronous processing, partitioning, replication, distributed SQL (CockroachDB), analytical database (ClickHouse) and load tests.
 
-### 6.11 Referências de estudo
+### 6.11 Study references
 
-TigerBeetle, Formance, Modern Treasury (ledger), PostgreSQL (isolamento e locking), GORM (transações e locking), Hyperledger Fabric, CometBFT, Ethereum, pacote `crypto` do Go, OWASP Cheat Sheets, OpenID Connect e Apache Kafka.
+TigerBeetle, Formance, Modern Treasury (ledger), PostgreSQL (isolation and locking), GORM (transactions and locking), Hyperledger Fabric, CometBFT, Ethereum, Go `crypto` package, OWASP Cheat Sheets, OpenID Connect and Apache Kafka.
 
-## 7. Divergências entre o código e o modelo planejado
+## 7. Divergences between the code and the planned model
 
-- As transações **alteram os saldos diretamente** e não geram `LedgerTransaction` nem `LedgerEntry`.
-- `DEPOSIT` e `WITHDRAWAL` alteram só a carteira interna. A contrapartida externa (conta bancária ou contábil, como as reservas da plataforma) ainda não é registrada.
-- `REVERSAL` desfaz o efeito nos saldos, mas ainda não gera lançamentos contábeis invertidos.
-- Carteiras `CHECKING_EXTERNAL` e `CRYPTO_EXTERNAL` não podem ser criadas pela API, porque ela não recebe `AccountID`.
-- A unicidade `ATIVO:TITULAR:TIPO` entre as carteiras ativas ainda não é garantida: o mesmo titular pode ter duas carteiras `ACTIVE` do mesmo ativo e tipo.
-- As validações de conta externa, cotação, conta contábil e lançamentos existem, mas ainda não são chamadas. Os seeds de ativos, cotações e plano de contas gravam direto no banco, sem passar por elas.
-- Titulares cadastrados antes da validação podem ter documentos inválidos ou `COUNTRY_UNKNOWN`, e continuam sendo encontrados pela busca.
+- Transactions **change the balances directly** and do not generate `LedgerTransaction` or `LedgerEntry`.
+- `DEPOSIT` and `WITHDRAWAL` change only the internal wallet. The external counterpart (bank or ledger account, such as the platform reserves) is not recorded yet.
+- `REVERSAL` undoes the effect on the balances, but does not generate inverted ledger entries yet.
+- `CHECKING_EXTERNAL` and `CRYPTO_EXTERNAL` wallets cannot be created through the API, because it does not receive `AccountID`.
+- The `ASSET:OWNER:TYPE` uniqueness among the active wallets is not guaranteed yet: the same owner can have two `ACTIVE` wallets of the same asset and type.
+- The validations of external account, price, ledger account and entries exist, but are not called yet. The asset, price and chart of accounts seeds write directly to the database, without going through them.
+- Owners registered before the validation may have invalid documents or `COUNTRY_UNKNOWN`, and are still found by the lookup.
 
-## 8. Checklist de funcionalidades e conceitos
+## 8. Checklist of features and concepts
 
-### Fundamentos do domínio
+### Domain foundations
 
-- [x] Representação monetária em inteiros na menor unidade do ativo (sem float)
-- [x] Entidade genérica de ativos (`Asset`) com tipo (fiat, cripto, sem lastro) e casas decimais
-- [x] Carteira de um único ativo, ligada a um titular
-- [x] Saldos separados em livre, reservado e retido
-- [x] Distinção entre `Wallet`, `Account` (conta externa) e `LedgerAccount` (conta contábil)
-- [x] Regras de partidas dobradas documentadas
-- [x] Entidades contábeis modeladas (`LedgerAccount`, `LedgerTransaction`, `LedgerEntry`)
-- [x] Entidade de cotações modelada (`AssetPrice`)
-- [x] Entidades de conta externa e chaves de pagamento modeladas (`Account`, `AccountIdentifier`)
-- [x] Seed de ativos suportados
-- [x] Plano de contas inicial cadastrado (seed de `LedgerAccount`, ver [`chart-of-accounts.md`](./chart-of-accounts.md))
-- [x] Validar a compatibilidade entre `NormalBalanceDirection` e `LedgerAccount.Type` (`validateLedgerAccount`, a ser chamada no cadastro de contas contábeis)
-- [x] Validar o titular na criação: `OwnerType` (`INDIVIDUAL` | `COMPANY`), `CountryCode` suportado (`BR`, `US` ou `EU`) e documento não vazio
-- [x] Validar o formato do documento conforme o país e o tipo do titular (dígitos verificadores de CPF/CNPJ, numéricos ou alfanuméricos, e formato de SSN/EIN)
-- [x] Validar os campos da conta externa conforme o `Kind` (`validateAccount`, a ser chamada no CRUD de contas externas)
-- [x] Validar que o `Price` de uma cotação é positivo (`validateAssetPrice`, a ser chamada no cadastro de cotações)
-- [x] Validar que o ativo de um `LedgerEntry` é o mesmo da sua `LedgerAccount` (`validateLedgerEntries`, a ser chamada ao gerar os lançamentos)
-- [x] Aceitar lançamentos só em contas contábeis `ACTIVE` (`validateLedgerEntries`)
-- [x] Validar que a `Sequence` dos lançamentos de uma `LedgerTransaction` começa em 1 e não tem lacunas (`validateLedgerEntries`)
-- [x] Regra de conta externa por `WalletType` (obrigatória, opcional ou proibida)
-- [x] Aceitar `YIELD` só quando a carteira que gerou o rendimento é `SAVINGS` ou `INVESTMENT` (a origem, quando informada, ou o destino)
-- [ ] Travar o saldo de `INVESTMENT` até o resgate ou vencimento do investimento
-- [ ] Usar `CHECKING_EXTERNAL` e `CRYPTO_EXTERNAL` nos pagamentos e transferências para fora da plataforma
+- [x] Monetary representation as integers in the smallest unit of the asset (no float)
+- [x] Generic asset entity (`Asset`) with type (fiat, crypto, unbacked) and decimal places
+- [x] Single-asset wallet, linked to an owner
+- [x] Balances separated into free, reserved and on hold
+- [x] Distinction between `Wallet`, `Account` (external account) and `LedgerAccount` (ledger account)
+- [x] Double-entry bookkeeping rules documented
+- [x] Accounting entities modeled (`LedgerAccount`, `LedgerTransaction`, `LedgerEntry`)
+- [x] Price entity modeled (`AssetPrice`)
+- [x] External account and payment key entities modeled (`Account`, `AccountIdentifier`)
+- [x] Seed of supported assets
+- [x] Initial chart of accounts registered (`LedgerAccount` seed, see [`chart-of-accounts.md`](./chart-of-accounts.md))
+- [x] Validate the compatibility between `NormalBalanceDirection` and `LedgerAccount.Type` (`validateLedgerAccount`, to be called when registering ledger accounts)
+- [x] Validate the owner on creation: `OwnerType` (`INDIVIDUAL` | `COMPANY`), supported `CountryCode` (`BR`, `US` or `EU`) and non-empty document
+- [x] Validate the document format according to the owner's country and type (check digits of CPF/CNPJ, numeric or alphanumeric, and SSN/EIN format)
+- [x] Validate the external account fields according to the `Kind` (`validateAccount`, to be called in the external accounts CRUD)
+- [x] Validate that the `Price` of an asset price is positive (`validateAssetPrice`, to be called when registering prices)
+- [x] Validate that the asset of a `LedgerEntry` is the same as that of its `LedgerAccount` (`validateLedgerEntries`, to be called when generating the entries)
+- [x] Accept entries only in `ACTIVE` ledger accounts (`validateLedgerEntries`)
+- [x] Validate that the `Sequence` of the entries of a `LedgerTransaction` starts at 1 and has no gaps (`validateLedgerEntries`)
+- [x] External account rule per `WalletType` (required, optional or forbidden)
+- [x] Accept `YIELD` only when the wallet that generated the yield is `SAVINGS` or `INVESTMENT` (the source, when informed, or the destination)
+- [ ] Lock the `INVESTMENT` balance until the redemption or maturity of the investment
+- [ ] Use `CHECKING_EXTERNAL` and `CRYPTO_EXTERNAL` in payments and transfers to outside the platform
 
-### Persistência
+### Persistence
 
-- [x] PostgreSQL com GORM
-- [x] Separação entre modelos de domínio e de persistência
-- [x] Repositório genérico (CRUD, filtros, joins, transações)
-- [x] Geração de migrações com Atlas a partir dos modelos GORM
-- [x] Transações atômicas no banco
-- [x] UUIDs como identificadores
-- [x] Documento do titular único (índice único)
-- [x] Exclusão lógica (soft delete) e desativação de carteiras
-- [x] Migração versionada sincronizada com os modelos atuais
-- [x] `UNIQUE (ledger_transaction_id, sequence)` em `ledger_entries`
-- [x] Constraints `CHECK` (valor > 0, direção válida, saldos ≥ 0)
-- [ ] Unicidade `ATIVO:TITULAR:TIPO` entre as carteiras `ACTIVE` (índice único parcial `UNIQUE (asset_id, owner_id, type) WHERE status = 'ACTIVE' AND deleted_at IS NULL` em `wallets`, com erro de validação na criação e na reativação)
+- [x] PostgreSQL with GORM
+- [x] Separation between domain and persistence models
+- [x] Generic repository (CRUD, filters, joins, transactions)
+- [x] Migration generation with Atlas from the GORM models
+- [x] Atomic database transactions
+- [x] UUIDs as identifiers
+- [x] Unique owner document (unique index)
+- [x] Soft delete and wallet deactivation
+- [x] Versioned migration in sync with the current models
+- [x] `UNIQUE (ledger_transaction_id, sequence)` in `ledger_entries`
+- [x] `CHECK` constraints (amount > 0, valid direction, balances ≥ 0)
+- [ ] `ASSET:OWNER:TYPE` uniqueness among the `ACTIVE` wallets (partial unique index `UNIQUE (asset_id, owner_id, type) WHERE status = 'ACTIVE' AND deleted_at IS NULL` on `wallets`, with a validation error on creation and reactivation)
 
-### Carteiras e titulares
+### Wallets and owners
 
-- [x] Criar carteira, criando o titular quando ele não existe
-- [x] Listar carteiras com filtros
-- [x] Consultar carteira com ativo, titular e conta externa
-- [x] Desativar carteira preservando o histórico
-- [x] Novas carteiras com saldos zerados
-- [ ] Vincular conta externa (`Account`) pela API, habilitando `CHECKING_EXTERNAL` e `CRYPTO_EXTERNAL`
-- [ ] Validar que a conta externa de uma carteira pertence ao mesmo titular
-- [ ] CRUD de contas externas e chaves de pagamento
-- [ ] Endpoints de ativos e cotações
+- [x] Create a wallet, creating the owner when it does not exist
+- [x] List wallets with filters
+- [x] Query a wallet with asset, owner and external account
+- [x] Deactivate a wallet preserving the history
+- [x] New wallets with zero balances
+- [ ] Link an external account (`Account`) through the API, enabling `CHECKING_EXTERNAL` and `CRYPTO_EXTERNAL`
+- [ ] Validate that the external account of a wallet belongs to the same owner
+- [ ] CRUD of external accounts and payment keys
+- [ ] Asset and price endpoints
 
-### Transações
+### Transactions
 
-- [x] Criar transação com validações (valor positivo, carteiras distintas, mesmo ativo, ativas, saldo suficiente)
-- [x] Transferência em duas etapas via retenção, sem conclusão parcial
-- [x] Aplicação dos 12 tipos de transação aos saldos
-- [x] Gravação de transações rejeitadas como `FAILED`
-- [x] Listar e consultar transações com filtros
-- [x] Preencher `AssetID` da transação a partir das carteiras
-- [x] Informar `Description` e `ReferenceID` pela API
-- [x] Usar `ReservedBalance` em `RESERVE`/`RELEASE`
-- [x] Depósitos e saques com uma carteira só (sem exigir duas carteiras internas)
-- [x] Transações com carteira opcional (`YIELD`, `SALE`, `FEE`, `PURCHASE`) e entre carteiras de tipos diferentes
-- [x] Reversão de transações concluídas, ligada à original e sem reversão dupla
-- [x] Respostas `400`/`404`/`422` conforme o tipo de erro da transação
-- [ ] Registrar a contrapartida externa de depósitos e saques (conta externa ou contábil)
-- [ ] Cancelamento de transações pendentes (`CANCELLED`)
+- [x] Create a transaction with validations (positive amount, distinct wallets, same asset, active, sufficient balance)
+- [x] Two-step transfer via hold, without partial completion
+- [x] Application of the 12 transaction types to the balances
+- [x] Recording of rejected transactions as `FAILED`
+- [x] List and query transactions with filters
+- [x] Fill the transaction `AssetID` from the wallets
+- [x] Inform `Description` and `ReferenceID` through the API
+- [x] Use `ReservedBalance` in `RESERVE`/`RELEASE`
+- [x] Deposits and withdrawals with a single wallet (without requiring two internal wallets)
+- [x] Transactions with an optional wallet (`YIELD`, `SALE`, `FEE`, `PURCHASE`) and between wallets of different types
+- [x] Reversal of completed transactions, linked to the original and without double reversal
+- [x] `400`/`404`/`422` responses according to the type of transaction error
+- [ ] Record the external counterpart of deposits and withdrawals (external or ledger account)
+- [ ] Cancellation of pending transactions (`CANCELLED`)
 
-### Núcleo contábil (Marco 1)
+### Accounting core (Milestone 1)
 
-- [ ] Gerar `LedgerTransaction` e `LedgerEntry` para cada transação
-- [ ] Validar o equilíbrio débito = crédito por ativo
-- [ ] Lançamentos imutáveis (bloquear `UPDATE`/`DELETE` depois de `POSTED`)
-- [ ] Referência à carteira afetada em `LedgerEntry`
-- [x] Contas contábeis por estado de saldo (disponível, reservado, retido: `2001`, `2002` e `2003` no seed do plano de contas)
-- [ ] Reversões contábeis ligadas à original, sem reversão dupla
-- [ ] Idempotência das requisições (`IdempotencyKey`)
-- [x] Bloqueio pessimista (`SELECT ... FOR UPDATE`) em ordem determinística
-- [ ] Optimistic locking com `Wallet.Version`
-- [ ] Reconstrução de saldos pelo histórico de lançamentos
-- [ ] Conciliação entre saldos materializados e o ledger
-- [ ] Snapshots de saldo (`BalanceSnapshot`)
+- [ ] Generate `LedgerTransaction` and `LedgerEntry` for each transaction
+- [ ] Validate the balance debit = credit per asset
+- [ ] Immutable entries (block `UPDATE`/`DELETE` after `POSTED`)
+- [ ] Reference to the affected wallet in `LedgerEntry`
+- [x] Ledger accounts per balance state (available, reserved, on hold: `2001`, `2002` and `2003` in the chart of accounts seed)
+- [ ] Accounting reversals linked to the original, without double reversal
+- [ ] Request idempotency (`IdempotencyKey`)
+- [x] Pessimistic locking (`SELECT ... FOR UPDATE`) in a deterministic order
+- [ ] Optimistic locking with `Wallet.Version`
+- [ ] Balance reconstruction from the entry history
+- [ ] Reconciliation between the materialized balances and the ledger
+- [ ] Balance snapshots (`BalanceSnapshot`)
 
-### Rendimentos e valorização
+### Yields and appreciation
 
-- [x] Tipo de transação `YIELD`
-- [x] Modelagem de cotações (`AssetPrice`)
-- [ ] Contabilização de rendimentos (despesa/obrigação × passivo do usuário)
-- [ ] Cálculo do valor de mercado das carteiras a partir das cotações
+- [x] `YIELD` transaction type
+- [x] Price modeling (`AssetPrice`)
+- [ ] Posting of yields (expense/obligation × user liability)
+- [ ] Calculation of the market value of the wallets from the prices
 
-### Auditoria e observabilidade
+### Audit and observability
 
-- [x] Logs estruturados de requisições e respostas HTTP com `requestId`
-- [x] Logs com contexto por handler
-- [ ] Trilha de auditoria imutável (`AuditLog`)
-- [ ] Hash chaining dos eventos de auditoria
-- [ ] Checkpoints assinados ou ancorados em blockchain
+- [x] Structured logs of HTTP requests and responses with `requestId`
+- [x] Logs with context per handler
+- [ ] Immutable audit trail (`AuditLog`)
+- [ ] Hash chaining of the audit events
+- [ ] Checkpoints signed or anchored on a blockchain
 
-### Testes
+### Tests
 
-- [x] Testes unitários das operações de saldo da carteira
-- [x] Testes da aplicação de todos os tipos de transação
-- [x] Testes de preservação dos saldos em caso de falha (saldo insuficiente e transações inválidas)
-- [ ] Testes do fluxo completo de `TransactionService.Create` (status `COMPLETED`/`FAILED` e rollback no banco)
-- [ ] Testes automatizados de concorrência (hoje validados só manualmente, contra um PostgreSQL local)
-- [ ] Testes de integração com banco real
-- [ ] Testes dos handlers e da API
+- [x] Unit tests of the wallet balance operations
+- [x] Tests of the application of all transaction types
+- [x] Tests of balance preservation on failure (insufficient balance and invalid transactions)
+- [ ] Tests of the complete `TransactionService.Create` flow (`COMPLETED`/`FAILED` status and database rollback)
+- [ ] Automated concurrency tests (today validated only manually, against a local PostgreSQL)
+- [ ] Integration tests with a real database
+- [ ] Tests of the handlers and the API
 
-### Infraestrutura
+### Infrastructure
 
-- [x] Configuração por variáveis de ambiente
-- [x] Docker Compose (PostgreSQL e Redis)
-- [x] Makefile (run, build, test, migrações)
+- [x] Configuration by environment variables
+- [x] Docker Compose (PostgreSQL and Redis)
+- [x] Makefile (run, build, test, migrations)
 - [x] Health check
-- [ ] Documentação da API (OpenAPI/Swagger) apenas em modo desenvolvimento
-- [ ] Uso do Redis (cache)
-- [ ] Lint (`go vet`, `golangci-lint`) e CI
+- [ ] API documentation (OpenAPI/Swagger) only in development mode
+- [ ] Use of Redis (cache)
+- [ ] Lint (`go vet`, `golangci-lint`) and CI
 
-### Integração com o Payments
+### Integration with Payments
 
-- [ ] Definir a comunicação e a autenticação entre o Ledger e o Payments
-- [ ] Transações `PENDING` até a confirmação do Payments, com conclusão, falha e cancelamento
-- [ ] Contas de valores em liquidação (`11xx`) no plano de contas
-- [ ] Depósitos confirmados pelo Payments
-- [ ] Saques e pagamentos executados pelo Payments, com reserva do saldo até a confirmação
-- [ ] Estornos e contestações informados pelo Payments (`REVERSAL`)
-- [ ] Conciliação entre as transações do Ledger e os pagamentos do Payments
-- [ ] Meios de pagamento no Payments: PIX, cartões de crédito e débito, transferências bancárias e carteiras de criptoativos
+- [ ] Define the communication and the authentication between the Ledger and Payments
+- [ ] `PENDING` transactions until the Payments confirmation, with completion, failure and cancellation
+- [ ] Accounts for amounts in settlement (`11xx`) in the chart of accounts
+- [ ] Deposits confirmed by Payments
+- [ ] Withdrawals and payments executed by Payments, with the balance reserved until the confirmation
+- [ ] Refunds and disputes reported by Payments (`REVERSAL`)
+- [ ] Reconciliation between the Ledger transactions and the Payments payments
+- [ ] Payment methods in Payments: PIX, credit and debit cards, bank transfers and crypto asset wallets
 
-### Dados pessoais e bancários em aplicação separada
+### Personal and banking data in a separate application
 
-- [ ] Definir o nome, o contrato e o controle de acesso da aplicação
-- [ ] Banco de dados separado para os dados pessoais e bancários
-- [ ] Criptografia dos dados do titular, da conta externa e das chaves de pagamento com base em salt e secret
-- [ ] HMAC determinístico do documento para busca e unicidade
-- [ ] Guardar os secrets fora do banco, com versão e troca
-- [ ] Trocar os dados pessoais e bancários do Ledger por referências opacas e migrar os registros existentes
-- [ ] Mascarar dados pessoais e bancários nos logs das requisições
-- [ ] Auditoria das leituras dos dados
+- [ ] Define the name, the contract and the access control of the application
+- [ ] Separate database for the personal and banking data
+- [ ] Encryption of the owner, external account and payment key data based on salt and secret
+- [ ] Deterministic HMAC of the document for lookup and uniqueness
+- [ ] Keep the secrets outside the database, with versioning and rotation
+- [ ] Replace the personal and banking data of the Ledger with opaque references and migrate the existing records
+- [ ] Mask personal and banking data in the request logs
+- [ ] Audit of the data reads
 
-### Identidade e segurança (fase 4)
+### Identity and security (phase 4)
 
-- [ ] Login por CPF/CNPJ e senha com hash seguro
-- [ ] Autenticação via token JWT ou sessão, com expiração e renovação
-- [ ] Autorização por carteira e privacidade do histórico
+- [ ] Login by CPF/CNPJ and password with a secure hash
+- [ ] Authentication via JWT token or session, with expiration and renewal
+- [ ] Authorization per wallet and history privacy
 
-### Descentralização e escala (fases 5 e 6)
+### Decentralization and scale (phases 5 and 6)
 
-- [ ] Assinaturas digitais das operações
-- [ ] Blockchain e consenso distribuído
-- [ ] Ledger auditável publicamente sem exposição de dados pessoais
-- [ ] Processamento assíncrono (Kafka), particionamento e replicação
-- [ ] Testes de carga para grandes volumes
+- [ ] Digital signatures of the operations
+- [ ] Blockchain and distributed consensus
+- [ ] Publicly auditable ledger without exposing personal data
+- [ ] Asynchronous processing (Kafka), partitioning and replication
+- [ ] Load tests for large volumes

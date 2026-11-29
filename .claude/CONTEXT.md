@@ -4,10 +4,21 @@ Ledger — a financial system in Go built around a double-entry bookkeeping ledg
 
 Project-wide references:
 
-- [`docs/project-overview.md`](../docs/project-overview.md) (Portuguese) — purpose, domain concepts, implemented and planned features, and the feature checklist.
+- [`docs/project-overview.md`](../docs/project-overview.md) (English) and [`docs/project-overview.pt-br.md`](../docs/project-overview.pt-br.md) (Portuguese) — purpose, domain concepts, implemented and planned features, and the feature checklist.
+- [`docs/chart-of-accounts.md`](../docs/chart-of-accounts.md) (English) and [`docs/chart-of-accounts.pt-br.md`](../docs/chart-of-accounts.pt-br.md) (Portuguese) — initial chart of accounts, code ranges and posting of each operation.
 - [`README.md`](../README.md) — how to run the project.
 - [`packages/domain/doc.go`](../packages/domain/doc.go) — meaning of each domain entity (`go doc ./packages/domain`).
 - [`packages/api/doc.go`](../packages/api/doc.go) — HTTP routes, request fields, transaction rules and error codes (`go doc ./packages/api`).
+
+### Documentation Languages (Hard Rule)
+
+Every document in `docs/` has two versions: English (`<name>.md`) and Portuguese (`<name>.pt-br.md`).
+
+- **Whenever one version is changed, all the other versions of the same document must be updated in the same change**, including the checklist marks (`[x]`/`[ ]`), tables, section numbers and links. A change to a single version is incomplete.
+- The versions must have the same content and structure, and each one must link to the other at the top.
+- Links between documents point to the same language (`.pt-br.md` links to `.pt-br.md`). Heading anchors differ between languages, so update the links when a heading changes.
+- Names of entities, constants, fields, functions and files are not translated.
+- A new document must be created in both languages.
 
 ---
 

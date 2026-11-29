@@ -1,90 +1,92 @@
-# Plano de Contas Inicial
+# Initial Chart of Accounts
 
-> Contas contábeis (`LedgerAccount`). Para o conceito de conta contábil, veja a seção 4.8 do [Contexto do Projeto](./project-overview.md).
+> Portuguese version: [chart-of-accounts.pt-br.md](./chart-of-accounts.pt-br.md). Both versions must be updated together.
+>
+> Ledger accounts (`LedgerAccount`). For the concept of a ledger account, see section 4.8 of the [Project Context](./project-overview.md).
 
-## Convenções
+## Conventions
 
-- **Uma conta por ativo.** Cada `LedgerAccount` pertence a um único ativo (`AssetID`), e valores de ativos diferentes nunca são somados. Por isso cada conta base é criada uma vez para cada ativo em que faz sentido.
-- **Código.** Como `Code` é único no banco, o código de cada conta é `BASE-ATIVO`, por exemplo `2001-BRL` e `2001-BTC`. A base identifica a finalidade da conta, e o sufixo identifica o ativo.
-- **Nome.** É o nome da conta base seguido do ativo entre parênteses, por exemplo `Saldo disponível dos usuários (BRL)`.
-- **Status.** Todas as contas são criadas como `ACTIVE`.
-- **Saldo.** As contas não guardam saldo. O saldo é calculado pelos lançamentos (`LedgerEntry`) e interpretado pela direção normal: **débitos − créditos** quando a direção é `DEBIT`, e **créditos − débitos** quando é `CREDIT`.
-- **Carteira individual.** As contas guardam o total de todos os titulares. A carteira de cada lançamento será identificada pelo `WalletID` planejado em `LedgerEntry`, sem contas separadas por carteira ou por `WalletType`.
+- **One account per asset.** Each `LedgerAccount` belongs to a single asset (`AssetID`), and amounts of different assets are never added together. That is why each base account is created once for each asset where it makes sense.
+- **Code.** Since `Code` is unique in the database, the code of each account is `BASE-ASSET`, for example `2001-BRL` and `2001-BTC`. The base identifies the purpose of the account, and the suffix identifies the asset.
+- **Name.** It is the name of the base account followed by the asset in parentheses, for example `Saldo disponível dos usuários (BRL)` (users' available balance). The seed registers the names in Portuguese; this document shows them translated, with the registered name in italics in the [Accounts](#accounts) table.
+- **Status.** All accounts are created as `ACTIVE`.
+- **Balance.** The accounts do not store a balance. The balance is calculated from the entries (`LedgerEntry`) and interpreted by the normal direction: **debits − credits** when the direction is `DEBIT`, and **credits − debits** when it is `CREDIT`.
+- **Individual wallet.** The accounts hold the total of all owners. The wallet of each entry will be identified by the `WalletID` planned in `LedgerEntry`, without separate accounts per wallet or per `WalletType`.
 
-## Faixas de código
+## Code ranges
 
-A base do código tem quatro dígitos e segue a hierarquia classe → grupo → conta. O significado de cada tipo de conta (`LedgerAccountType`) está na seção 4.8 do [Contexto do Projeto](./project-overview.md#48-ledgeraccount-conta-contábil).
+The base of the code has four digits and follows the hierarchy class → group → account. The meaning of each account type (`LedgerAccountType`) is in section 4.8 of the [Project Context](./project-overview.md#48-ledgeraccount-ledger-account).
 
-| Posição | Significado | Valores |
+| Position | Meaning | Values |
 |---|---|---|
-| 1º dígito | Classe: o tipo da conta (`LedgerAccountType`) | 1: `ASSET`, 2: `LIABILITY`, 3: `EQUITY`, 4: `REVENUE`, 5: `EXPENSE` |
-| 2º dígito | Grupo dentro do tipo | `0` a `9` (ex.: `20xx` obrigações com os titulares, `31xx` conversão entre ativos) |
-| 3º e 4º dígitos | Número sequencial da conta dentro do grupo | `01` a `99` |
+| 1st digit | Class: the account type (`LedgerAccountType`) | 1: `ASSET`, 2: `LIABILITY`, 3: `EQUITY`, 4: `REVENUE`, 5: `EXPENSE` |
+| 2nd digit | Group within the type | `0` to `9` (e.g. `20xx` obligations to the owners, `31xx` conversion between assets) |
+| 3rd and 4th digits | Sequential number of the account within the group | `01` to `99` |
 
-Exemplos:
+Examples:
 
-- `2003`: `2` passivo, `0` obrigações com os titulares, `03` terceira conta do grupo (saldo retido).
-- `3101`: `3` patrimônio líquido, `1` conversão entre ativos, `01` primeira conta do grupo.
-- `5002`: `5` despesa, `0` despesas com os titulares, `02` segunda conta do grupo (programa de pontos).
+- `2003`: `2` liability, `0` obligations to the owners, `03` third account of the group (balance on hold).
+- `3101`: `3` equity, `1` conversion between assets, `01` first account of the group.
+- `5002`: `5` expense, `0` expenses with the owners, `02` second account of the group (points program).
 
-Cada tipo comporta até 10 grupos, e cada grupo até 99 contas. O sufixo `-ATIVO` não faz parte da base: ele só distingue as cópias da mesma conta por ativo.
+Each type holds up to 10 groups, and each group up to 99 accounts. The `-ASSET` suffix is not part of the base: it only distinguishes the copies of the same account per asset.
 
-Grupos em uso e reservados (as faixas marcadas como reservadas ainda não têm contas):
+Groups in use and reserved (the ranges marked as reserved have no accounts yet):
 
-| Faixa | Tipo | Direção normal | Grupo |
+| Range | Type | Normal direction | Group |
 |---|---|---|---|
-| `10xx` | `ASSET` | `DEBIT` | Recursos custodiados pela plataforma (reservas em bancos e em carteiras cripto) |
-| `11xx` | `ASSET` | `DEBIT` | Reservada: valores em liquidação (depósitos e saques pendentes de confirmação externa) |
-| `20xx` | `LIABILITY` | `CREDIT` | Obrigações com os titulares (saldos das carteiras, por estado) |
-| `21xx` | `LIABILITY` | `CREDIT` | Reservada: outras obrigações (ex.: valores a repassar a parceiros) |
-| `30xx` | `EQUITY` | `CREDIT` | Reservada: capital próprio da plataforma |
-| `31xx` | `EQUITY` | `CREDIT` | Contas de conversão entre ativos (negociação) |
-| `40xx` | `REVENUE` | `CREDIT` | Receitas com serviços (tarifas) |
-| `41xx` | `REVENUE` | `CREDIT` | Reservada: receitas com negociação (ex.: spread de conversão) |
-| `50xx` | `EXPENSE` | `DEBIT` | Despesas com os titulares (rendimentos e programa de pontos) |
+| `10xx` | `ASSET` | `DEBIT` | Funds held in custody by the platform (reserves in banks and in crypto wallets) |
+| `11xx` | `ASSET` | `DEBIT` | Reserved: amounts in settlement (deposits and withdrawals pending external confirmation) |
+| `20xx` | `LIABILITY` | `CREDIT` | Obligations to the owners (wallet balances, by state) |
+| `21xx` | `LIABILITY` | `CREDIT` | Reserved: other obligations (e.g. amounts to pass on to partners) |
+| `30xx` | `EQUITY` | `CREDIT` | Reserved: the platform's own capital |
+| `31xx` | `EQUITY` | `CREDIT` | Accounts for conversion between assets (trading) |
+| `40xx` | `REVENUE` | `CREDIT` | Revenue from services (fees) |
+| `41xx` | `REVENUE` | `CREDIT` | Reserved: revenue from trading (e.g. conversion spread) |
+| `50xx` | `EXPENSE` | `DEBIT` | Expenses with the owners (yields and points program) |
 
-## Contas
+## Accounts
 
-Ativos com lastro: `BRL`, `USD`, `EUR`, `BTC`, `ETH` e `USDT`. `POINTS` é a moeda interna sem lastro (1 ponto = R$ 0,50).
+Backed assets: `BRL`, `USD`, `EUR`, `BTC`, `ETH` and `USDT`. `POINTS` is the unbacked internal currency (1 point = R$ 0.50).
 
-| Código | Conta | Tipo | Direção normal | Ativos | Descrição e utilização |
+| Code | Account | Type | Normal direction | Assets | Description and usage |
 |---|---|---|---|---|---|
-| `1001` | Reservas da plataforma | `ASSET` | `DEBIT` | BRL, USD, EUR, BTC, ETH, USDT | Dinheiro e criptoativos que a plataforma mantém em bancos e carteiras de custódia em nome dos titulares. É a contrapartida de depósitos (débito) e saques (crédito). Só muda quando recursos entram ou saem da plataforma. `POINTS` não tem lastro e não tem reserva. |
-| `2001` | Saldo disponível dos usuários | `LIABILITY` | `CREDIT` | Todos | Obrigação da plataforma com os titulares pelo saldo livre das carteiras (`FreeBalance`). Recebe crédito em depósitos, rendimentos, entradas de transferências e compras, e débito em saques, tarifas, saídas de transferências e quando o saldo passa para reservado ou retido. |
-| `2002` | Saldo reservado dos usuários | `LIABILITY` | `CREDIT` | Todos | Obrigação pelo saldo comprometido com operações em andamento (`ReservedBalance`). Movimentada por `RESERVE` (crédito, a partir de `2001`) e `RELEASE` (débito, de volta para `2001`). |
-| `2003` | Saldo retido dos usuários | `LIABILITY` | `CREDIT` | Todos | Obrigação pelo saldo bloqueado (`HoldBalance`). Movimentada por `HOLD` e `UNHOLD`, e usada como etapa intermediária das transferências (livre da origem → retido da origem → retido do destino → livre do destino). |
-| `3101` | Conversão de ativos | `EQUITY` | `CREDIT` | Todos | Conta-ponte para compras e vendas entre ativos diferentes. Em cada ativo, a operação fecha débitos = créditos sem somar valores de ativos distintos: o ativo entregue sai de `2001-X` para `3101-X`, e o ativo recebido sai de `3101-Y` para `2001-Y`. O saldo pode ficar devedor em um ativo e credor em outro; a diferença entre eles, avaliada pelas cotações, é o resultado das conversões. |
-| `4001` | Receita com tarifas | `REVENUE` | `CREDIT` | BRL, USD, EUR, BTC, ETH, USDT | Tarifas cobradas dos titulares. Contrapartida de `FEE` sem carteira de destino: débito em `2001-X` e crédito em `4001-X`. |
-| `5001` | Despesas com rendimentos | `EXPENSE` | `DEBIT` | BRL, USD, EUR, BTC, ETH, USDT | Rendimentos pagos aos titulares (`YIELD`): débito em `5001-X` e crédito em `2001-X`. Quando o rendimento vier de um parceiro (ex.: um banco que remunera a caixinha), a contrapartida poderá ser uma conta a receber em vez de uma despesa. |
-| `5002` | Despesas com programa de pontos | `EXPENSE` | `DEBIT` | POINTS | Emissão de pontos para os titulares, como custo do programa de fidelidade: débito em `5002-POINTS` e crédito em `2001-POINTS`. |
+| `1001` | Platform reserves (*Reservas da plataforma*) | `ASSET` | `DEBIT` | BRL, USD, EUR, BTC, ETH, USDT | Money and crypto assets that the platform keeps in banks and custody wallets on behalf of the owners. It is the counterpart of deposits (debit) and withdrawals (credit). It only changes when funds enter or leave the platform. `POINTS` is unbacked and has no reserve. |
+| `2001` | Users' available balance (*Saldo disponível dos usuários*) | `LIABILITY` | `CREDIT` | All | The platform's obligation to the owners for the free balance of the wallets (`FreeBalance`). It is credited by deposits, yields, incoming transfers and purchases, and debited by withdrawals, fees, outgoing transfers and when the balance becomes reserved or on hold. |
+| `2002` | Users' reserved balance (*Saldo reservado dos usuários*) | `LIABILITY` | `CREDIT` | All | Obligation for the balance committed to ongoing operations (`ReservedBalance`). Moved by `RESERVE` (credit, from `2001`) and `RELEASE` (debit, back to `2001`). |
+| `2003` | Users' balance on hold (*Saldo retido dos usuários*) | `LIABILITY` | `CREDIT` | All | Obligation for the blocked balance (`HoldBalance`). Moved by `HOLD` and `UNHOLD`, and used as the intermediate step of transfers (source free → source on hold → destination on hold → destination free). |
+| `3101` | Asset conversion (*Conversão de ativos*) | `EQUITY` | `CREDIT` | All | Bridge account for purchases and sales between different assets. In each asset, the operation closes with debits = credits without adding amounts of distinct assets: the delivered asset goes from `2001-X` to `3101-X`, and the received asset goes from `3101-Y` to `2001-Y`. The balance may be a debit in one asset and a credit in another; the difference between them, valued at the quoted prices, is the result of the conversions. |
+| `4001` | Fee revenue (*Receita com tarifas*) | `REVENUE` | `CREDIT` | BRL, USD, EUR, BTC, ETH, USDT | Fees charged to the owners. Counterpart of `FEE` without a destination wallet: debit in `2001-X` and credit in `4001-X`. |
+| `5001` | Yield expenses (*Despesas com rendimentos*) | `EXPENSE` | `DEBIT` | BRL, USD, EUR, BTC, ETH, USDT | Yields paid to the owners (`YIELD`): debit in `5001-X` and credit in `2001-X`. When the yield comes from a partner (e.g. a bank that pays interest on a savings pot), the counterpart may be a receivable account instead of an expense. |
+| `5002` | Points program expenses (*Despesas com programa de pontos*) | `EXPENSE` | `DEBIT` | POINTS | Issuing of points to the owners, as a cost of the loyalty program: debit in `5002-POINTS` and credit in `2001-POINTS`. |
 
-Total: 47 contas.
+Total: 47 accounts.
 
-| Conta | Quantidade |
+| Account | Quantity |
 |---|---|
-| `1001`, `4001` e `5001` | 6 cada |
-| `2001`, `2002`, `2003` e `3101` | 7 cada |
+| `1001`, `4001` and `5001` | 6 each |
+| `2001`, `2002`, `2003` and `3101` | 7 each |
 | `5002` | 1 |
 
-## Contabilização das operações
+## Posting of the operations
 
-`X` é o ativo da transação.
+`X` is the asset of the transaction.
 
-| Operação | Débito | Crédito |
+| Operation | Debit | Credit |
 |---|---|---|
-| Depósito (`DEPOSIT`) | `1001-X` | `2001-X` |
-| Saque (`WITHDRAWAL`) | `2001-X` | `1001-X` |
-| Transferência (`TRANSFER`), por etapa | `2001-X` (origem), depois `2003-X` (origem → destino) | `2003-X`, depois `2001-X` (destino) |
-| Reserva / liberação (`RESERVE` / `RELEASE`) | `2001-X` / `2002-X` | `2002-X` / `2001-X` |
-| Retenção / liberação (`HOLD` / `UNHOLD`) | `2001-X` / `2003-X` | `2003-X` / `2001-X` |
-| Rendimento (`YIELD`) | `5001-X` | `2001-X` |
-| Tarifa sem destino (`FEE`) | `2001-X` | `4001-X` |
-| Compra de US$ 1,00 por R$ 5,51 | `2001-BRL` 551 e `3101-USD` 100 | `3101-BRL` 551 e `2001-USD` 100 |
-| Emissão de pontos | `5002-POINTS` | `2001-POINTS` |
-| Reversão (`REVERSAL`) | Os lançamentos da original com as direções invertidas | |
+| Deposit (`DEPOSIT`) | `1001-X` | `2001-X` |
+| Withdrawal (`WITHDRAWAL`) | `2001-X` | `1001-X` |
+| Transfer (`TRANSFER`), by step | `2001-X` (source), then `2003-X` (source → destination) | `2003-X`, then `2001-X` (destination) |
+| Reserve / release (`RESERVE` / `RELEASE`) | `2001-X` / `2002-X` | `2002-X` / `2001-X` |
+| Hold / unhold (`HOLD` / `UNHOLD`) | `2001-X` / `2003-X` | `2003-X` / `2001-X` |
+| Yield (`YIELD`) | `5001-X` | `2001-X` |
+| Fee without destination (`FEE`) | `2001-X` | `4001-X` |
+| Purchase of US$ 1.00 for R$ 5.51 | `2001-BRL` 551 and `3101-USD` 100 | `3101-BRL` 551 and `2001-USD` 100 |
+| Issuing of points | `5002-POINTS` | `2001-POINTS` |
+| Reversal (`REVERSAL`) | The entries of the original with the directions inverted | |
 
-## Fora do plano inicial
+## Outside the initial chart
 
-- **Valores em liquidação (`11xx`).** Serão necessários quando depósitos e saques ficarem `PENDING` até a confirmação externa (PIX, confirmações na blockchain).
-- **Receita com spread de conversão (`41xx`).** Será necessária quando as conversões cobrarem uma margem sobre a cotação.
-- **Capital próprio (`30xx`).** Será necessário quando a plataforma registrar o próprio capital ou operar com saldo próprio.
+- **Amounts in settlement (`11xx`).** They will be needed when deposits and withdrawals stay `PENDING` until the external confirmation (PIX, blockchain confirmations).
+- **Conversion spread revenue (`41xx`).** It will be needed when conversions charge a margin over the quoted price.
+- **Own capital (`30xx`).** It will be needed when the platform records its own capital or operates with its own balance.
