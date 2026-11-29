@@ -34,6 +34,8 @@ Requisitos da visão original:
 
 Segurança, testes e observabilidade acompanham todas as fases. O que fica para depois é a complexidade da blockchain, não a integridade dos registros.
 
+Entre os próximos passos está o serviço **Payments**, que vai gerenciar as integrações com meios e plataformas de pagamento (seção 6.8), e uma _aplicação separada para os dados pessoais e bancários_, com banco próprio e dados criptografados (seção 6.9).
+
 ## 2. Estado atual (resumo)
 
 O projeto tem uma API HTTP em camadas (API → Handlers → Services → Domain → Repositories → PostgreSQL/GORM) que permite:
@@ -106,7 +108,7 @@ Há três "contas" diferentes, e elas não devem ser confundidas:
 A pessoa física (ownerType: `INDIVIDUAL`) ou jurídica (ownerType: `COMPANY`) dona das carteiras e contas externas. Antes se chamava `AccountHolder` e foi renomeada para `Owner` porque é dona de várias carteiras e contas externas, e não de uma única conta.
 
 - `CountryCode`: país (jurisdição) do documento do titular, do tipo `CountryCode` compartilhado com `Account`: `US`, `BR`, `EU` ou `COUNTRY_UNKNOWN`, representado por string vazia. No banco é `NOT NULL` com padrão `''` (desconhecido), para que os titulares já existentes continuem válidos.
-- `UniqueIdentifier`: documento único (CPF/CNPJ no Brasil, SSN/EIN nos EUA), com índice único no banco. O formato do identificador é `PAÍS:TIPO:DOCUMENTO` (ex.: `BR:INDIVIDUAL:12345678909`), em que `PAÍS` é o `CountryCode`, `TIPO` é o `OwnerType` e `DOCUMENTO` é o documento normalizado, sem pontuação, espaços ou símbolos (só letras e dígitos). O identificador inteiro é convertido para maiúsculas, então `ab12` e `AB12` geram o mesmo valor. O identificador é montado por `buildOwnerUniqueIdentifier` (em `services/owner_service.go`), usada tanto na criação (`Create`) quanto na consulta (`FindByUniqueIdentifier`, que recebe o país, o tipo e o documento). Um valor que já tem três partes separadas por `:` é considerado pronto e é usado como está. A API recebe o documento com ou sem pontuação, junto com `ownerType` e `countryCode`. É dado pessoal sensível: deve ser normalizado e nunca aparecer em registros públicos de auditoria. Está planejado guardá-lo criptografado, com um HMAC determinístico para verificar a unicidade.
+- `UniqueIdentifier`: documento único (CPF/CNPJ no Brasil, SSN/EIN nos EUA), com índice único no banco. O formato do identificador é `PAÍS:TIPO:DOCUMENTO` (ex.: `BR:INDIVIDUAL:12345678909`), em que `PAÍS` é o `CountryCode`, `TIPO` é o `OwnerType` e `DOCUMENTO` é o documento normalizado, sem pontuação, espaços ou símbolos (só letras e dígitos). O identificador inteiro é convertido para maiúsculas, então `ab12` e `AB12` geram o mesmo valor. O identificador é montado por `buildOwnerUniqueIdentifier` (em `services/owner_service.go`), usada tanto na criação (`Create`) quanto na consulta (`FindByUniqueIdentifier`, que recebe o país, o tipo e o documento). Um valor que já tem três partes separadas por `:` é considerado pronto e é usado como está. A API recebe o documento com ou sem pontuação, junto com `ownerType` e `countryCode`. É dado pessoal sensível: deve ser normalizado e nunca aparecer em registros públicos de auditoria. Está planejado guardá-lo criptografado em uma aplicação separada, com um HMAC determinístico para verificar a unicidade (seção 6.9).
 - **Validação na criação** (`validateOwner`, em `services/owner_validate.go`): `OwnerType` deve ser `INDIVIDUAL` ou `COMPANY`, `CountryCode` deve ser `BR`, `US` ou `EU` (um titular novo não aceita `COUNTRY_UNKNOWN`, porque o formato do documento depende do país), o identificador deve ter o país e o tipo do titular, e o documento deve ser válido para eles:
 
   | País | `INDIVIDUAL` | `COMPANY` |
@@ -151,7 +153,7 @@ A posição financeira de um titular em **um único ativo** dentro da plataforma
 
 ### 4.3 `Account`: conta externa
 
-A conta financeira do titular **fora da plataforma**. É a origem e o destino das entradas e saídas de recursos.
+A conta financeira do titular **fora da plataforma**. É a origem e o destino das entradas e saídas de recursos. Está planejado mover seus dados bancários e as chaves de pagamento para uma aplicação separada (seção 6.9).
 
 - Pertence a um `Owner` (`OwnerID`) e pode estar ligada a várias carteiras dele (`wallets.account_id`). Há um índice por `owner_id` + `currency` para consultar as contas de um titular por moeda.
 
@@ -422,14 +424,75 @@ O plano é começar pela criação de transações.
   - **Rendimento por quantidade**: transação `YIELD` com lançamentos.
   - **Valorização de mercado**: calculada com `AssetPrice`, sem lançamentos.
 
-### 6.8 Fases posteriores
+### 6.8 Integração com o serviço Payments
 
-- **Identidade**: login por CPF/CNPJ e senha com hash seguro (OWASP), sessões, autorização por carteira e privacidade do histórico. O documento deve ser guardado criptografado, com HMAC para garantir a unicidade.
+Um dos próximos passos é integrar o Ledger com o **Payments**, um serviço separado que vai gerenciar as integrações com os diferentes meios e plataformas de pagamento:
+
+- PIX;
+- cartões de crédito e débito;
+- transferências bancárias (ex.: SEPA, wire, TED, DOC...);
+- carteiras de criptoativos.
+
+Divisão de responsabilidades:
+
+| Sistema | Responsabilidade |
+|---|---|
+| Ledger | Carteiras, saldos, regras das transações e contabilização. Continua sendo a fonte de verdade financeira e não conhece o protocolo de cada meio de pagamento |
+| Payments | Comunicação com bancos, processadoras de cartão e redes cripto: iniciar cobranças e pagamentos, acompanhar sua situação e informar o resultado ao Ledger |
+
+Fluxos previstos:
+
+- **Entrada** (`DEPOSIT`): o Payments confirma o recebimento, e o Ledger credita a carteira.
+- **Saída** (`WITHDRAWAL` e os pagamentos das carteiras `CHECKING_EXTERNAL` e `CRYPTO_EXTERNAL`): o Ledger reserva o saldo e pede o pagamento ao Payments. Na confirmação, o saldo reservado é debitado. Na falha, é liberado.
+- **Estorno**: um pagamento devolvido ou contestado (ex.: chargeback de cartão) gera uma `REVERSAL`, e a transação original não é editada.
+
+O que o Ledger precisa ter para isso:
+
+- Transações que ficam `PENDING` até a confirmação externa e podem ser canceladas (`CANCELLED`). Hoje toda transação é concluída ou rejeitada na própria requisição.
+- As contas de valores em liquidação (`11xx`) do [plano de contas](./chart-of-accounts.md#fora-do-plano-inicial).
+- Idempotência (seção 6.3), porque a mesma confirmação pode chegar mais de uma vez.
+- Uma ligação com o pagamento externo. `ReferenceID` já pode guardar o identificador gerado pelo Payments.
+- Conciliação entre as transações do Ledger e os pagamentos do Payments.
+
+O Ledger não deve receber nem guardar dados de cartão.
+
+A definir: a forma de comunicação (HTTP, eventos ou os dois), a autenticação entre os serviços e o que acontece quando o Payments fica sem resposta.
+
+### 6.9 Dados pessoais e bancários em uma aplicação separada
+
+A ideia é tirar do Ledger os dados pessoais dos titulares e os dados bancários das contas, guardando-os em **outra aplicação, com um banco de dados separado e os dados criptografados com base em um salt e um secret**. Assim, um vazamento do banco do Ledger não expõe quem são os titulares, e o ledger pode ser auditado sem dados pessoais. O nome dessa aplicação ainda não foi definido.
+
+| Dado | Hoje no Ledger | Planejado |
+|---|---|---|
+| Documento do titular | `Owner.UniqueIdentifier`, em texto puro | Na aplicação separada, criptografado. O Ledger guarda só uma referência opaca |
+| Dados bancários e cripto da conta externa | Campos bancários e cripto de `Account`, em texto puro | Na aplicação separada, criptografados. O Ledger guarda só a referência da conta |
+| Chaves de pagamento (CPF, telefone, e-mail) | `AccountIdentifier.Value`, em texto puro | Na aplicação separada, criptografadas |
+| Tipo e país do titular, carteiras, saldos e transações | Ledger | Continuam no Ledger |
+
+Como proteger os dados:
+
+- **Secret**: valor secreto da aplicação, guardado fora do banco (variável de ambiente ou cofre de segredos) e nunca gravado junto com os dados. Quem obtém só o banco não consegue ler os dados.
+- **Salt**: valor aleatório por registro, guardado junto com ele. Não é secreto. Faz com que o mesmo documento gere resultados diferentes e que cada registro tenha a própria chave.
+- **Criptografia**: a chave de cada registro é derivada do secret e do salt (ex.: HKDF), e o dado é cifrado com um algoritmo autenticado (ex.: AES-256-GCM, com um nonce novo a cada gravação). Precisa ser reversível, porque os dados bancários são lidos para fazer pagamentos. Um hash com salt não serviria.
+- **Busca e unicidade**: como o salt muda a cada registro, o dado cifrado não serve para procurar um titular nem para impedir duplicados. Para isso, é guardado também um HMAC determinístico de `PAÍS:TIPO:DOCUMENTO`, com um secret diferente do da criptografia e índice único. Sem o secret, o HMAC não pode ser testado contra todos os CPFs possíveis, o que um hash simples permitiria.
+- **Troca de secret**: cada registro guarda a versão do secret usado, para que ele possa ser trocado aos poucos.
+- **Acesso**: só serviços autorizados leem os dados, e cada leitura é registrada em auditoria.
+
+Impacto no Ledger:
+
+- A validação do documento (`validateOwner`) e o uso de `UniqueIdentifier` na busca do titular mudam de lugar ou passam a usar a referência opaca.
+- O corpo das requisições é gravado nos logs (`requestLogger`), inclusive o documento enviado na criação da carteira. Ele precisa ser mascarado, senão os logs continuam expondo os dados.
+- Os titulares, as contas e as chaves já cadastrados precisam ser migrados, e as colunas em texto puro, removidas.
+
+A definir: o nome da aplicação, se o Payments lê os dados direto dela ou por meio do Ledger, como os secrets são guardados e trocados, e como excluir os dados de um titular (LGPD/GDPR) sem perder o histórico financeiro.
+
+### 6.10 Fases posteriores
+
+- **Identidade**: login por CPF/CNPJ e senha com hash seguro (OWASP), sessões, autorização por carteira e privacidade do histórico. A proteção do documento está na seção 6.9.
 - **Criptografia e blockchain**: assinaturas (Ed25519), consenso (referências: Hyperledger Fabric, CometBFT, Ethereum), um ledger auditável publicamente sem dados pessoais e integração com redes cripto.
 - **Escala**: Kafka ou processamento assíncrono, particionamento, replicação, SQL distribuído (CockroachDB), base analítica (ClickHouse) e testes de carga.
-- **Integração bancária**: depósitos e saques via `Account` e `AccountIdentifier` (PIX, SEPA, wire).
 
-### 6.9 Referências de estudo
+### 6.11 Referências de estudo
 
 TigerBeetle, Formance, Modern Treasury (ledger), PostgreSQL (isolamento e locking), GORM (transações e locking), Hyperledger Fabric, CometBFT, Ethereum, pacote `crypto` do Go, OWASP Cheat Sheets, OpenID Connect e Apache Kafka.
 
@@ -565,13 +628,33 @@ TigerBeetle, Formance, Modern Treasury (ledger), PostgreSQL (isolamento e lockin
 - [ ] Uso do Redis (cache)
 - [ ] Lint (`go vet`, `golangci-lint`) e CI
 
+### Integração com o Payments
+
+- [ ] Definir a comunicação e a autenticação entre o Ledger e o Payments
+- [ ] Transações `PENDING` até a confirmação do Payments, com conclusão, falha e cancelamento
+- [ ] Contas de valores em liquidação (`11xx`) no plano de contas
+- [ ] Depósitos confirmados pelo Payments
+- [ ] Saques e pagamentos executados pelo Payments, com reserva do saldo até a confirmação
+- [ ] Estornos e contestações informados pelo Payments (`REVERSAL`)
+- [ ] Conciliação entre as transações do Ledger e os pagamentos do Payments
+- [ ] Meios de pagamento no Payments: PIX, cartões de crédito e débito, transferências bancárias e carteiras de criptoativos
+
+### Dados pessoais e bancários em aplicação separada
+
+- [ ] Definir o nome, o contrato e o controle de acesso da aplicação
+- [ ] Banco de dados separado para os dados pessoais e bancários
+- [ ] Criptografia dos dados do titular, da conta externa e das chaves de pagamento com base em salt e secret
+- [ ] HMAC determinístico do documento para busca e unicidade
+- [ ] Guardar os secrets fora do banco, com versão e troca
+- [ ] Trocar os dados pessoais e bancários do Ledger por referências opacas e migrar os registros existentes
+- [ ] Mascarar dados pessoais e bancários nos logs das requisições
+- [ ] Auditoria das leituras dos dados
+
 ### Identidade e segurança (fase 4)
 
 - [ ] Login por CPF/CNPJ e senha com hash seguro
 - [ ] Autenticação via token JWT ou sessão, com expiração e renovação
 - [ ] Autorização por carteira e privacidade do histórico
-- [ ] Documento do titular criptografado, com HMAC para unicidade
-- [ ] Criptografia de dados sensíveis (titular, conta externa, chaves de pagamento)
 
 ### Descentralização e escala (fases 5 e 6)
 
