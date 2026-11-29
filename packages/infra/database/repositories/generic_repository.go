@@ -3,10 +3,19 @@ package repositories
 import (
 	"context"
 	"errors"
+	"fmt"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
+
+// ErrDuplicatedKey is returned by Create when a unique constraint is violated, so services can detect duplicates
+// without depending on the database driver
+var ErrDuplicatedKey = errors.New("duplicated key")
+
+// uniqueViolationCode is the PostgreSQL error code of unique_violation
+const uniqueViolationCode = "23505"
 
 type GormRepository[M any, E any] struct {
 	db         *gorm.DB
@@ -39,10 +48,28 @@ func (r *GormRepository[M, E]) WithDB(db *gorm.DB) *GormRepository[M, E] {
 func (r *GormRepository[M, E]) Create(ctx context.Context, domainEntity *E) error {
 	model := r.fromDomain(domainEntity)
 	if err := r.db.WithContext(ctx).Create(model).Error; err != nil {
+		var pgError *pgconn.PgError
+		isUniqueViolation := errors.Is(err, gorm.ErrDuplicatedKey) || (errors.As(err, &pgError) && pgError.Code == uniqueViolationCode)
+		if isUniqueViolation {
+			return fmt.Errorf("%w: %w", ErrDuplicatedKey, err)
+		}
 		return err
 	}
 
 	return nil
+}
+
+// CreateIfAbsent inserts the entity unless it conflicts with an existing row of a unique constraint (ON CONFLICT DO NOTHING),
+// returning whether it was inserted.
+// NOTE - unlike a failed insert, a conflict does not abort the PostgreSQL transaction the repository is bound to
+func (r *GormRepository[M, E]) CreateIfAbsent(ctx context.Context, domainEntity *E) (bool, error) {
+	model := r.fromDomain(domainEntity)
+	result := r.db.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(model)
+	if result.Error != nil {
+		return false, result.Error
+	}
+
+	return result.RowsAffected > 0, nil
 }
 
 func (r *GormRepository[M, E]) GetByID(
