@@ -5,7 +5,7 @@ import (
 
 	logger "github.com/AD-Tech-Projects/Go-Libs/packages/logger"
 	api "github.com/AD-Tech-Projects/Ledger/packages/api"
-	handlers "github.com/AD-Tech-Projects/Ledger/packages/api/handlers"
+	container "github.com/AD-Tech-Projects/Ledger/packages/container"
 	database "github.com/AD-Tech-Projects/Ledger/packages/infra/database"
 	"github.com/joho/godotenv"
 )
@@ -14,11 +14,12 @@ func main() {
 	loadEnvs()
 
 	db := database.Connect()
+	appContainer := container.New(db)
 
-	resolver := handlers.NewHandlerResolver(db)
+	// TODO - add consumer initialization
 
 	apiLogger := logger.WithContext("ApiRouter")
-	router := api.NewRouter(resolver, apiLogger)
+	router := api.NewRouter(appContainer.API(), apiLogger)
 	api.Listen(os.Getenv("APP_PORT"), router, apiLogger)
 }
 

@@ -16,20 +16,22 @@ Use when implementing or refactoring backend features in Go. Enforces the archit
 - Services may delegate to auxiliary files of the same package (`*_validate.go`, `*_operations.go`) but must not bypass the layer contract.
 - `packages/domain` holds only entities, enumerations and their meaning. It must not import any other project package, GORM, Gin or infrastructure code.
 
-### Trigger Layer — `packages/api` and `packages/api/handlers`
+### Trigger Layer — `packages/api` and `packages/handlers`
 
 Allowed types:
 
 | Type          | Description                                                         |
 | ------------- | ------------------------------------------------------------------- |
 | `route`       | Gin route registration and middlewares (`packages/api`)             |
-| `httpHandler` | Activated by HTTP requests (`packages/api/handlers/<entity>_handler.go`) |
+| `httpHandler` | Activated by HTTP requests (`packages/handlers/<entity>_handler.go`) |
+| `container`   | Composition root that builds the repositories, services and entry points once (`packages/container`) |
 
 Responsibilities:
 
 - Bind and validate the request payload (request body structs with `json` tags live in the handler).
 - Convert the payload into the service input (e.g. `services.CreateTransactionInput`) and delegate all business logic to the service.
-- Map service errors to HTTP status codes with `errors.Is` (`writeBadRequest`, `writeNotFound`, `writeUnprocessableEntity`, `writeInternalServerError`).
+- Map service errors to HTTP status codes with `errors.Is` (`writeBadRequest`, `writeNotFound`, `writeConflict`, `writeUnprocessableEntity`, `writeInternalServerError`).
+- Register new handlers and services in `packages/container`, never in global variables.
 - Avoid business rules and persistence logic in this layer.
 
 ### Logic Layer — `packages/services`

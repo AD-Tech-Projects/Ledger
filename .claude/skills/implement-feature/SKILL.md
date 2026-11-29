@@ -39,7 +39,7 @@ Activates the [Programmer Agent](../../agents/programmer.agent.md).
 
 - Reads [`CONTEXT.md`](../../CONTEXT.md) for project context before implementing.
 - Follows [`architecture-flow-and-code-style.rule.md`](../../rules/architecture-flow-and-code-style.rule.md).
-- Creates files in order: domain entity/enum → model + mappers → service → handler → route, generating migrations with `make migrate-create`.
+- Creates files in order: domain entity/enum → model + mappers → service → handler → container wiring → route, generating migrations with `make migrate-create`.
 - Does NOT create tests.
 
 ### `reviewer`

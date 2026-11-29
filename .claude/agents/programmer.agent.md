@@ -33,7 +33,7 @@ You are a Go backend programmer for this project. Your only responsibility is to
 
 The user will provide the **business rules** of the feature. Extract from their description:
 
-- Package(s) involved (`packages/domain`, `packages/services`, `packages/api/handlers`, `packages/infra/database/...`)
+- Package(s) involved (`packages/domain`, `packages/services`, `packages/handlers`, `packages/infra/database/...`)
 - Constructor dependencies (services, repositories)
 - Input struct and return type of the service method
 - Success scenarios (main flux)

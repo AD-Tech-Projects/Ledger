@@ -27,8 +27,11 @@ func writeError(c *gin.Context, status int, err error) {
 	c.String(status, err.Error())
 }
 
+// writeInternalServerError answers with a generic text: the real error (which may come from the database) is only kept in
+// the gin errors, so the request logger logs it, and never reaches the client
 func writeInternalServerError(c *gin.Context, err error) {
-	writeError(c, http.StatusInternalServerError, err)
+	_ = c.Error(err)
+	c.String(http.StatusInternalServerError, "internal server error")
 }
 
 func writeBadRequest(c *gin.Context, err error) {
@@ -41,4 +44,8 @@ func writeNotFound(c *gin.Context, err error) {
 
 func writeUnprocessableEntity(c *gin.Context, err error) {
 	writeError(c, http.StatusUnprocessableEntity, err)
+}
+
+func writeConflict(c *gin.Context, err error) {
+	writeError(c, http.StatusConflict, err)
 }
