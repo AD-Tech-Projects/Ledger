@@ -669,6 +669,11 @@ TigerBeetle, Formance, Modern Treasury (ledger), PostgreSQL (isolation and locki
 - [ ] Use of Redis (cache)
 - [ ] Lint (`go vet`, `golangci-lint`) and CI
 
+### Diagrams
+
+- [ ] Draw the main flows in [Mermaid](https://mermaid.js.org/intro/) (e.g. transaction creation with the ledger posting, reversal, wallet creation with its owner and the integration with Payments), inside the Markdown documents so GitHub renders them
+- [ ] Draw the database in [DBDiagram](https://dbdiagram.io/home) (DBML), with the tables, columns, indexes and relationships, kept in sync with the migrations
+
 ### Integration with Payments
 
 - [ ] Define the communication and the authentication between the Ledger and Payments
