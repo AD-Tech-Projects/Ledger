@@ -12,16 +12,16 @@ var (
 	cnpjSecondCheckDigitWeights = []int{6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2}
 )
 
-// NormalizeCpf removes all non-alphanumeric characters from a CPF and returns the normalized string
-func NormalizeCpf(cpf string) string {
-	normalizedCpf := strings.Map(func(r rune) rune {
+// NormalizeDocument removes all non-alphanumeric characters from a document (CPF, CNPJ, SSN, EIN...) and returns the normalized string
+func NormalizeDocument(document string) string {
+	normalizedDocument := strings.Map(func(r rune) rune {
 		if unicode.IsLetter(r) || unicode.IsDigit(r) {
 			return r
 		}
 		return -1
-	}, cpf)
+	}, document)
 
-	return normalizedCpf
+	return normalizedDocument
 }
 
 // IsValidCPF checks a CPF of 9 alphanumeric characters followed by two check digits
