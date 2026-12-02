@@ -42,17 +42,19 @@ Entre os próximos passos está o serviço **Payments**, que vai gerenciar as in
 
 O projeto tem uma API HTTP em camadas (API → Handlers → Services → Domain → Repositories → PostgreSQL/GORM) que permite:
 
-- criar, listar, consultar e desativar **carteiras**, criando o **titular** automaticamente quando ele não existe (buscado pelo identificador `PAÍS:TIPO:DOCUMENTO`);
-- criar, listar e consultar **transações** de 12 tipos, que alteram os saldos das carteiras dentro de uma transação de banco atômica.
+- criar, listar, consultar e desativar **carteiras**, criando o **titular** automaticamente quando ele não existe (buscado pelo identificador `PAÍS:TIPO:DOCUMENTO`) ou usando um já existente (`owner.id`), vinculando opcionalmente uma **conta externa** (`wallet.accountId`);
+- criar, listar e consultar **transações** de 12 tipos, que alteram os saldos das carteiras e contabilizam os lançamentos correspondentes dentro de uma transação de banco atômica;
+- criar **titulares**, **ativos** (com as contas contábeis do plano de contas), **cotações** e **contas externas** (`Account`).
 
-As entidades contábeis (`LedgerAccount`, `LedgerTransaction`, `LedgerEntry`), de ativos (`Asset`, `AssetPrice`) e de contas externas (`Account`, `AccountIdentifier`) já estão **modeladas e mapeadas no banco**. Ainda **não existem serviços que as usem**: as transações alteram os saldos das carteiras, mas ainda **não geram lançamentos contábeis**.
+As entidades contábeis (`LedgerAccount`, `LedgerTransaction`, `LedgerEntry`), de ativos (`Asset`, `AssetPrice`) e de contas externas (`Account`, `AccountIdentifier`) estão **modeladas e mapeadas no banco**. Cada transação `COMPLETED` também é **contabilizada no ledger**, na mesma transação de banco que altera os saldos: uma `LedgerTransaction` `POSTED` com seus `LedgerEntry` equilibrados (seções 4.9 e 4.10 e [Contabilização das operações](./chart-of-accounts.pt-br.md#contabilização-das-operações)). As transações criadas antes de a contabilização existir não foram preenchidas retroativamente.
 
 ## 3. Arquitetura
 
 | Camada | Pacote | Responsabilidade |
 |---|---|---|
-| API | `packages/api` | Rotas Gin, log estruturado de requisição/resposta com `requestId`, recovery de panics |
-| Handlers | `packages/api/handlers` | Decodificar o payload, chamar os serviços, mapear erros para status HTTP |
+| API | `packages/api` | Rotas Gin, log estruturado de requisição/resposta com `requestId`, recovery de panics, Swagger UI em desenvolvimento (`/docs`) |
+| Handlers | `packages/handlers` | Decodificar o payload, chamar os serviços, mapear erros para status HTTP |
+| Container | `packages/container` | Raiz de composição: monta os repositórios e os serviços uma única vez e os entrega à API (`API()`) e aos futuros consumidores de fila (`Consumers()`), que compartilham as mesmas instâncias |
 | Serviços | `packages/services` | Casos de uso, validações, geração de UUIDs, controle transacional |
 | Domínio | `packages/domain` | Entidades e enums |
 | Persistência | `packages/infra/database/models` | Modelos GORM e conversão `ToDomain`/`FromDomain` |
@@ -93,7 +95,7 @@ Associações entre entidades. Na relação `x:y`, cada registro da segunda enti
 
 Regras dessas associações que o schema do banco não garante:
 
-- A conta externa de uma carteira deve pertencer ao mesmo titular da carteira. Hoje isso não é validado.
+- A conta externa de uma carteira deve pertencer ao mesmo titular da carteira. Isso é validado na criação da carteira (`validateWalletAccount`), mas não pelo schema do banco.
 - Uma transação pode ter várias reversões no banco (inclusive `FAILED`), mas o serviço só aceita uma reversão `COMPLETED` por original.
 - O ativo de um `LedgerEntry` deve ser o mesmo da sua `LedgerAccount`.
 
@@ -110,7 +112,7 @@ Há três "contas" diferentes, e elas não devem ser confundidas:
 A pessoa física (ownerType: `INDIVIDUAL`) ou jurídica (ownerType: `COMPANY`) dona das carteiras e contas externas. Antes se chamava `AccountHolder` e foi renomeada para `Owner` porque é dona de várias carteiras e contas externas, e não de uma única conta.
 
 - `CountryCode`: país (jurisdição) do documento do titular, do tipo `CountryCode` compartilhado com `Account`: `US`, `BR`, `EU` ou `COUNTRY_UNKNOWN`, representado por string vazia. No banco é `NOT NULL` com padrão `''` (desconhecido), para que os titulares já existentes continuem válidos.
-- `UniqueIdentifier`: documento único (CPF/CNPJ no Brasil, SSN/EIN nos EUA), com índice único no banco. O formato do identificador é `PAÍS:TIPO:DOCUMENTO` (ex.: `BR:INDIVIDUAL:12345678909`), em que `PAÍS` é o `CountryCode`, `TIPO` é o `OwnerType` e `DOCUMENTO` é o documento normalizado, sem pontuação, espaços ou símbolos (só letras e dígitos). O identificador inteiro é convertido para maiúsculas, então `ab12` e `AB12` geram o mesmo valor. O identificador é montado por `buildOwnerUniqueIdentifier` (em `services/owner_service.go`), usada tanto na criação (`Create`) quanto na consulta (`FindByUniqueIdentifier`, que recebe o país, o tipo e o documento). Um valor que já tem três partes separadas por `:` é considerado pronto e é usado como está. A API recebe o documento com ou sem pontuação, junto com `ownerType` e `countryCode`. É dado pessoal sensível: deve ser normalizado e nunca aparecer em registros públicos de auditoria. Está planejado guardá-lo criptografado em uma aplicação separada, com um HMAC determinístico para verificar a unicidade (seção 6.9).
+- `UniqueIdentifier`: documento único (CPF/CNPJ no Brasil, SSN/EIN nos EUA), com índice único no banco. O formato do identificador é `PAÍS:TIPO:DOCUMENTO` (ex.: `BR:INDIVIDUAL:12345678909`), em que `PAÍS` é o `CountryCode`, `TIPO` é o `OwnerType` e `DOCUMENTO` é o documento normalizado, sem pontuação, espaços ou símbolos (só letras e dígitos). O identificador inteiro é convertido para maiúsculas, então `ab12` e `AB12` geram o mesmo valor. O identificador é montado por `resolveOwnerUniqueIdentifier` (em `services/owner_validate.go`), compartilhada pela criação (`Create`), pela consulta (`FindByUniqueIdentifier`, que recebe o país, o tipo e o documento) e pela criação de carteira. Um valor que já tem três partes separadas por `:` é um identificador pré-montado: o documento dele é normalizado de novo e o país e o tipo precisam ser os informados, senão é rejeitado com `400`. O país desconhecido é aceito na consulta (titulares antigos, `:TIPO:DOCUMENTO`). O índice único cobre só os titulares que não foram excluídos (`WHERE deleted_at IS NULL`), então um titular excluído logicamente não impede um novo cadastro. A API recebe o documento com ou sem pontuação, junto com `ownerType` e `countryCode`. É dado pessoal sensível: deve ser normalizado e nunca aparecer em registros públicos de auditoria. Está planejado guardá-lo criptografado em uma aplicação separada, com um HMAC determinístico para verificar a unicidade (seção 6.9).
 - **Validação na criação** (`validateOwner`, em `services/owner_validate.go`): `OwnerType` deve ser `INDIVIDUAL` ou `COMPANY`, `CountryCode` deve ser `BR`, `US` ou `EU` (um titular novo não aceita `COUNTRY_UNKNOWN`, porque o formato do documento depende do país), o identificador deve ter o país e o tipo do titular, e o documento deve ser válido para eles:
 
   | País | `INDIVIDUAL` | `COMPANY` |
@@ -121,6 +123,7 @@ A pessoa física (ownerType: `INDIVIDUAL`) ou jurídica (ownerType: `COMPANY`) d
 
   No CPF e no CNPJ, as letras ficam antes dos dígitos verificadores, que são sempre numéricos. Cada caractere vale o seu código ASCII menos 48 (os dígitos mantêm o valor, e `A` = 17), então os documentos só numéricos são validados pela mesma regra. Documentos com todos os caracteres iguais (ex.: `111.111.111-11`) são rejeitados. Um titular inválido é rejeitado com `400`. A busca pelo identificador continua aceitando `COUNTRY_UNKNOWN`, para encontrar titulares já cadastrados.
 - O `Owner` não é uma identidade de autenticação. Login e senha serão uma responsabilidade separada.
+- **Criação** (`POST /owner`, `OwnerService.Create`): um titular com o mesmo identificador único é rejeitado com `409`, verificado antes da inserção e também quando uma inserção concorrente viola o índice único (o repositório a expõe como `repositories.ErrDuplicatedKey`, então os serviços não dependem do driver do banco). A criação de carteira busca o titular pelo identificador ou por `owner.id`, e o cria quando ele não existe.
 
 ### 4.2 `Wallet`: carteira
 
@@ -148,7 +151,7 @@ A posição financeira de um titular em **um único ativo** dentro da plataforma
   | `WALLET_CRYPTO_CUSTODY` | `CRYPTO_CUSTODY` | Custódia de um criptoativo dentro da plataforma, sem rendimentos | Não aceita |
   | `WALLET_CRYPTO_EXTERNAL` | `CRYPTO_EXTERNAL` | Transferências para uma carteira cripto fora da plataforma | Obrigatória (endereço cripto) |
 
-  A regra de conta externa é validada na criação da carteira (`walletTypeAccountRules`, em `services/wallet_validate.go`), e uma carteira inválida é rejeitada com `400`. Um `YIELD` só é aceito quando a carteira que gerou o rendimento é `SAVINGS` ou `INVESTMENT` (ver a seção 5). O bloqueio de `INVESTMENT` até o resgate e o uso das carteiras `*_EXTERNAL` ainda não existem (ver o checklist). O tipo não muda as contas contábeis usadas: todas as carteiras de um ativo usam as mesmas contas do [plano de contas](./chart-of-accounts.pt-br.md).
+  A regra de conta externa é validada na criação da carteira (`walletTypeAccountRules`, em `services/wallet_validate.go`), e uma carteira inválida é rejeitada com `400`. Um `YIELD` só é aceito quando a carteira que gerou o rendimento é `SAVINGS` ou `INVESTMENT` (ver a seção 5). As carteiras `*_EXTERNAL` exigem o `accountId` de uma conta externa (`POST /account`) do mesmo titular com o tipo correspondente: `BANK` para `CHECKING_EXTERNAL` e `CRYPTO` para `CRYPTO_EXTERNAL` (`validateWalletAccount`), e carteiras de um ativo `INACTIVE` não são criadas (`validateWalletAsset`). O bloqueio de `INVESTMENT` até o resgate e o uso das carteiras `*_EXTERNAL` em pagamentos ainda não existem (ver o checklist). O tipo não muda as contas contábeis usadas: todas as carteiras de um ativo usam as mesmas contas do [plano de contas](./chart-of-accounts.pt-br.md).
 - `Status`: `ACTIVE` | `INACTIVE`. "Excluir" uma carteira é desativá-la, o que preserva o histórico.
 - `Version`: reservado para optimistic locking (ainda não aplicado).
 - `AccountID`: conta externa da carteira, usada como origem de depósitos e destino de saques e pagamentos. É obrigatória, opcional ou proibida conforme o `Type` (tabela acima). Uma carteira aponta para no máximo uma conta externa, e uma conta externa pode servir várias carteiras do mesmo titular.
@@ -163,7 +166,7 @@ A conta financeira do titular **fora da plataforma**. É a origem e o destino da
 - Campos bancários: `Currency`, `InstitutionName`, `BranchCode` (agência), `AccountNumber`, `RoutingCode` (código de compensação do país), `IBAN`, `BIC/SWIFT`.
 - Campos cripto: `CryptoNetwork`, `CryptoAddress`, `CryptoMemo` (memo/tag exigido por algumas redes).
 - `CountryCode`: país da conta, do tipo `CountryCode` compartilhado com `Owner` (`US`, `BR`, `EU` ou `COUNTRY_UNKNOWN`, representado por string vazia, ex.: contas cripto).
-- **Validação** (`validateAccount`, em `services/account_validate.go`): titular com UUID válido, país conhecido (aceita `COUNTRY_UNKNOWN`) e campos conforme o `Kind`. Uma conta `BANK` exige `Currency` e `AccountNumber` ou `IBAN`, e uma conta `CRYPTO` exige `CryptoNetwork` e `CryptoAddress`. Nenhum dos tipos aceita os campos do outro. Ainda não é chamada, porque não há criação de contas externas.
+- **Validação** (`validateAccount`, em `services/account_validate.go`): titular com UUID válido, país conhecido (aceita `COUNTRY_UNKNOWN`) e campos conforme o `Kind`. Uma conta `BANK` exige `Currency` e `AccountNumber` ou `IBAN`, e uma conta `CRYPTO` exige `CryptoNetwork` e `CryptoAddress`. Nenhum dos tipos aceita os campos do outro. É chamada na criação da conta externa (`POST /account`), depois de converter a moeda para maiúsculas, e o titular precisa existir (`404` caso contrário). As chaves de pagamento não podem ser cadastradas pela API.
 
 ### 4.4 `AccountIdentifier`: chave de pagamento
 
@@ -174,17 +177,34 @@ Um apelido que endereça uma `Account` em um trilho de pagamento sem os dados ba
 
 ### 4.5 `Asset`: ativo
 
-Generaliza a antiga lista fixa de moedas (`USD`, `EUR`, `BRL`). Carteiras, transações, contas contábeis e lançamentos referenciam um ativo.
+Generaliza a antiga lista fixa de moedas (`USD`, `EUR`, `BRL`). Carteiras, transações, contas contábeis e lançamentos referenciam um ativo. Um ativo é criado por `POST /asset` (`validateAsset`: nome, tipo, status, código com letras maiúsculas e dígitos de até 10 caracteres e de 0 a 18 casas decimais; um código duplicado é rejeitado com `409`), que também cria as contas contábeis dele na mesma transação de banco: `1001`, `2001`, `2002`, `2003`, `3101`, `4001` e `5001` para `FIAT` e `CRYPTO`, e `2001`, `2002`, `2003`, `3101` e `5002` para `UNBACKED`.
 
 - `Type`: Moedas fiduciárias (`FIAT`) como BRL, USD e EUR; Criptomoedas (`CRYPTO`) como BTC, ETH e USDT; Ativos não respaldados (`UNBACKED`) como `POINTS`.
 - `DecimalPlaces`: a precisão do ativo. Valores são guardados como `valor × 10^DecimalPlaces` em `int64`, **nunca em float**. Exemplos: R$ 100,50 = `10050` (2 casas de precisão); 0,00000001 BTC = `1` (8 casas de precisão).
+- **Limite de saldo.** O maior `int64` é `9223372036854775807`, cerca de 9,22 quintilhões na menor unidade. Ele limita cada transação e o total de cada carteira (livre, reservado e retido somados):
+
+  | Casas decimais | Limite por carteira | Exemplo |
+  |---|---|---|
+  | 2 | cerca de 92 quatrilhões | BRL, USD, EUR |
+  | 6 | cerca de 9,22 trilhões | USDT |
+  | 8 | cerca de 92 bilhões | BTC |
+  | 9 | cerca de 9,22 bilhões | Limite aceito para ativos novos |
+  | 18 | cerca de 9,22 | ETH |
+
+  O ETH mantém as 18 casas (wei), porque uma carteira com mais de 9,22 ETH é considerada improvável. Quem precisar de mais deve dividir o valor entre carteiras. Outras criptomoedas também usam 18 casas na sua rede, e para as de baixo valor unitário (ex.: SHIB) 9,22 unidades não valeriam quase nada. Validações:
+
+  - **Criação do ativo** (`validateAsset`): no máximo 9 casas decimais, exceto para os ativos de alto valor unitário listados em `highPrecisionAssets` (só o ETH), que aceitam até 18, o máximo que um `int64` comporta. Um token com 18 casas deve ser cadastrado com no máximo 9, perdendo as frações menores.
+  - **Crédito em uma carteira** (`validateWalletCapacity`): rejeitado com `422` e gravado como `FAILED` quando o total da carteira passaria do limite, com o limite em unidades na mensagem. Vale para todo tipo que credita uma carteira, inclusive reversões.
+  - **Valor da requisição**: um número acima do limite é rejeitado com `400`, indicando o campo.
+
+  Somas de várias carteiras ou lançamentos (ex.: o total de uma conta no ledger) podem passar de `int64`, então devem ser feitas com `numeric` no banco ou `big.Int` em Go. Números JSON acima de 2^53 perdem precisão em clientes JavaScript, o que acontece a partir de cerca de 0,009 ETH.
 - Valores de ativos diferentes **nunca são somados nem compensados entre si**.
 
 ### 4.6 `AssetPrice`: cotação
 
 Histórico de preços de um ativo (`Asset`) expresso em outro (`QuoteAsset`), por exemplo 1 BTC = R$ 350.000,00 em uma data. Serve para calcular o **valor de mercado** das carteiras sem alterar seus saldos.
 
-- `Price` é o valor de **uma unidade** do ativo na **menor unidade do `QuoteAsset`**. Em USD (2 casas), 1 BTC = US$ 95.000,00 é `9500000`. Deve ser positivo (`validateAssetPrice`, em `services/asset_price_validate.go`, que também exige os dois ativos e `RecordedAt`; ainda não é chamada, porque não há cadastro de cotações pela API).
+- `Price` é o valor de **uma unidade** do ativo na **menor unidade do `QuoteAsset`**. Em USD (2 casas), 1 BTC = US$ 95.000,00 é `9500000`. Deve ser positivo (`validateAssetPrice`, em `services/asset_price_validate.go`, que também exige os dois ativos e `RecordedAt`; é chamada por `POST /asset-price`, que busca os dois ativos pelo código (`404` quando não existem) e usa a hora atual quando `recordedAt` é omitido).
 - O seed grava uma cotação por ativo em USD (a moeda fiduciária mais utilizada para cotações), inclusive `USD` cotado em si mesmo (`100`). `POINTS` é derivado de R$ 0,50 × cotação do BRL (US$ 0,18), ou seja `9`. Em cotações pequenas o inteiro em centavos perde precisão (BRL e POINTS).
 - **Valorização não é rendimento.** Se 1 BTC passa de R$ 300 mil para R$ 350 mil, a quantidade do titular continua igual e não há transação. Um rendimento (`YIELD`) aumenta a **quantidade** de ativos e gera lançamentos.
 
@@ -209,7 +229,7 @@ Uma operação financeira pedida à plataforma. Ela descreve **o que** aconteceu
   | | `TRANSACTION_HOLD` | `HOLD` | Retenção de saldo por uma operação pendente ou disputa (livre → retido) |
   | | `TRANSACTION_UNHOLD` | `UNHOLD` | Liberação do saldo retido (retido → livre) |
 
-  As carteiras aceitas e o efeito de cada tipo nos saldos estão na seção 5. A contabilização prevista de cada tipo está em [Contabilização das operações](./chart-of-accounts.pt-br.md#contabilização-das-operações).
+  As carteiras aceitas e o efeito de cada tipo nos saldos estão na seção 5. A contabilização de cada tipo está em [Contabilização das operações](./chart-of-accounts.pt-br.md#contabilização-das-operações).
 - Status (`TransactionStatus`): `PENDING` → `COMPLETED` | `FAILED`. Transações rejeitadas por regra de negócio também são gravadas, como `FAILED`.
 - `SourceWalletID` e `DestinationWalletID` são opcionais, porque nem toda operação tem os dois lados.
 - `ReferenceID`: identifica a operação ou evento externo que originou a transação (ex: ID da ordem de compra, ID do agendamento de um pagamento).
@@ -260,7 +280,7 @@ O registro contábil de uma `Transaction`. Agrupa os lançamentos gerados por aq
 - `Status`: `PENDING` → `POSTED` | `FAILED`. Esse ciclo é independente do status da `Transaction`.
 - `PostedAt`: o momento da contabilização.
 - `ReversalOriginID`: a contabilização revertida, quando esta é uma reversão. A reversão reproduz os lançamentos originais com as direções invertidas, e o efeito líquido é zero.
-- Depois de `POSTED`, é **imutável**.
+- Depois de `POSTED`, é **imutável** (o banco ainda não garante isso). Toda transação `COMPLETED` tem uma `LedgerTransaction` `POSTED`, gravada na mesma transação de banco dos saldos (`LedgerService`); as transações `FAILED` não têm nenhuma.
 
 ### 4.10 `LedgerEntry`: lançamento
 
@@ -269,8 +289,8 @@ Uma linha **imutável** de débito ou crédito no livro-razão. É aqui que os *
 - `Amount` é sempre positivo. O lado vem de `Direction` (`DEBIT` | `CREDIT`), numa coluna única em vez de colunas separadas de débito e crédito.
 - `AssetID` deve ser o mesmo ativo da conta contábil.
 - `Sequence` dá uma ordem determinística aos lançamentos de uma mesma `LedgerTransaction`, a partir de 1. Serve para ordenação, auditoria, replay e detecção de lançamentos ausentes ou duplicados. **Não** é a ordem cronológica global do ledger.
-- `validateLedgerEntries` (em `services/ledger_validate.go`) verifica os lançamentos de uma `LedgerTransaction`, cada um com a conta contábil carregada: todos da mesma contabilização, `Amount` positivo, `Direction` válida, conta `ACTIVE` e do mesmo ativo do lançamento, e `Sequence` de 1 até o número de lançamentos, sem lacunas nem repetições (em qualquer ordem). O equilíbrio Σ débitos = Σ créditos por ativo ainda não é verificado.
-- Está planejado acrescentar uma referência à carteira afetada (`WalletID`). Assim, uma única conta contábil guarda o saldo agregado de todos os usuários, e o lançamento identifica a carteira individual.
+- `validateLedgerEntries` (em `services/ledger_validate.go`) verifica os lançamentos de uma `LedgerTransaction`, cada um com a conta contábil carregada: todos da mesma contabilização, `Amount` positivo, `Direction` válida, conta `ACTIVE` e do mesmo ativo do lançamento, e `Sequence` de 1 até o número de lançamentos, sem lacunas nem repetições (em qualquer ordem). Também exige pelo menos dois lançamentos e, para cada ativo, Σ débitos = Σ créditos (comparados com somas exatas, que podem passar de `int64`, já que uma transferência lança o valor 3 vezes).
+- `WalletID` é a carteira afetada pelo lançamento, opcional. Os lançamentos das contas de saldo dos usuários (`2001`, `2002` e `2003`) a informam, então uma única conta contábil guarda o saldo agregado de todos os usuários enquanto o lançamento identifica a carteira individual; os lançamentos das demais contas não têm carteira. O saldo de cada carteira pode ser reconstruído a partir dos seus lançamentos.
 
 ## 5. Conceitos implementados
 
@@ -280,7 +300,7 @@ Uma linha **imutável** de débito ou crédito no livro-razão. É aqui que os *
 - **Seed do plano de contas inicial** (`make seed`): 47 `LedgerAccount` (uma conta base por ativo, código `BASE-ATIVO`, todas `ACTIVE`), idempotente por `code` e conforme [Plano de Contas Inicial](./chart-of-accounts.pt-br.md).
 - **Cada carteira guarda um único ativo** e é ligada a um titular. O titular é criado automaticamente quando não existe, e seu documento é único.
 - **Validação do titular**: tipo, país e documento (CPF/CNPJ numéricos ou alfanuméricos, com dígitos verificadores; SSN/EIN), com `400` para um titular inválido (seção 4.1).
-- **Validações prontas para as próximas funcionalidades**: conta externa por `Kind`, cotação positiva, compatibilidade entre `NormalBalanceDirection` e `Type`, e lançamentos (conta ativa, mesmo ativo e `Sequence` sem lacunas). Ainda não são chamadas, porque esses fluxos não existem.
+- **Validações usadas pelos fluxos de criação**: titular, ativo, conta externa por `Kind`, cotação positiva, compatibilidade entre `NormalBalanceDirection` e `Type` (inclusive quando as contas contábeis de um novo ativo são montadas) e lançamentos (conta ativa, mesmo ativo, `Sequence` sem lacunas, pelo menos dois lançamentos e débitos = créditos por ativo).
 - **Seis tipos de carteira** (`WalletType`), com a regra de conta externa de cada tipo validada na criação: obrigatória em `CHECKING_EXTERNAL` e `CRYPTO_EXTERNAL`, proibida em `SAVINGS` e `CRYPTO_CUSTODY`, opcional em `CHECKING_CUSTODY` e `INVESTMENT`.
 - **Novas carteiras começam com saldos zerados.** "Excluir" é desativar (`INACTIVE`), e o soft delete preserva o histórico.
 - **Validações de transação**: tipo suportado, valor positivo, carteiras aceitas pelo tipo, carteiras distintas, ativas e do mesmo ativo, e saldo suficiente. As carteiras podem ser de tipos e titulares diferentes, mas um `YIELD` precisa ser gerado por uma carteira `SAVINGS` ou `INVESTMENT`: a origem, quando informada (o rendimento pode então ser creditado em uma carteira de outro tipo), ou o destino.
@@ -300,17 +320,29 @@ Uma linha **imutável** de débito ou crédito no livro-razão. É aqui que os *
 
 - **Reversão de transações** (`REVERSAL`): exige `reversalOriginId` e uma original `COMPLETED` que não seja reversão nem tenha sido revertida. O valor é o mesmo da original. A reversão troca origem e destino (nas mudanças de estado do saldo, mantém a carteira; na de `YIELD`, deixa de fora a carteira geradora, que nunca foi debitada) e aplica o efeito inverso. A ligação com a original fica em `ReversalOriginID`.
 - **Concorrência**: as carteiras são travadas com `SELECT ... FOR UPDATE`, sempre na mesma ordem de ID, e a transação original de uma reversão também é travada. Isso evita saldos inconsistentes, deadlocks e reversões duplicadas. Foi testado com transferências concorrentes contra o PostgreSQL.
-- **Atomicidade**: travamento das carteiras, validação, atualização dos saldos e gravação da transação acontecem numa única transação de banco. Uma transação rejeitada depois de carregar as carteiras é gravada como `FAILED` nessa mesma transação de banco, sem alterar os saldos.
-- **Transação completa pela API**: `AssetID` vem das carteiras, e `Description`, `ReferenceID` e `ReversalOriginID` são informados na requisição. Os erros viram `400` (inválida), `404` (carteira inexistente) e `422` (saldo insuficiente).
+- **Atomicidade**: travamento das carteiras, validação, atualização dos saldos e gravação da transação acontecem numa única transação de banco. Uma transação rejeitada depois de carregar as carteiras é gravada como `FAILED` nessa mesma transação de banco, sem alterar os saldos. A transação contábil e seus lançamentos são gravados nessa mesma transação de banco, e erros do banco desfazem tudo.
+- **Transação completa pela API**: `AssetID` vem das carteiras, e `Description`, `ReferenceID` e `ReversalOriginID` são informados na requisição. Os erros viram `400` (inválida), `404` (carteira inexistente) e `422` (saldo insuficiente, ou conta contábil inexistente ou inativa: `ErrLedgerNotConfigured`).
+- **Contabilização no ledger** (`LedgerService`, `ledger_operations.go`): depois que o efeito nos saldos é aplicado em memória e antes de as carteiras serem gravadas, os lançamentos que o espelham são montados, validados (`validateLedgerAccount`, `validateLedgerEntries`) e então gravados com a `LedgerTransaction` `POSTED`. As contas contábeis são carregadas pelo código (`BASE-ATIVO`) dentro da transação de banco. `PURCHASE` e `SALE` com uma única carteira passam pela `3101`, e os ativos `UNBACKED` usam a `5002` em depósitos e rendimentos, rejeitando `WITHDRAWAL` e `FEE` sem carteira de destino (`400`, `FAILED`). Uma conta contábil inexistente, inativa ou inválida deixa a transação `FAILED` (`422`).
+- **Reversão no ledger**: uma `REVERSAL` contabiliza os lançamentos da transação contábil original com as direções invertidas (mesmas contas, valores e carteiras), na ordem inversa, ligando a nova transação contábil à original (`ReversalOriginID`). Uma transação sem `LedgerTransaction` `POSTED` (criada antes de a contabilização existir) é rejeitada com `400` e gravada como `FAILED`.
+- **Endpoints de criação**: `POST /owner`, `/asset`, `/asset-price`, `/account`, `/wallet` e `/transaction` (ver [`packages/api/doc.go`](../packages/api/doc.go)), com `409` para titulares e ativos duplicados.
+- **Raiz de composição** (`packages/container`): o `main.go` monta o container uma única vez a partir da conexão com o banco; `API()` e `Consumers()` constroem sob demanda e sempre devolvem a mesma instância, sobre os mesmos repositórios e serviços. Ainda não existe nenhum consumidor.
+- **Endurecimento da entrada**: identificadores em qualquer formato de UUID são convertidos para a forma canônica (minúsculas, com hífens) antes de serem comparados ou travados, então uma carteira informada nunca é ignorada; entradas de texto livre (nome do ativo, campos da conta externa, `description`, `referenceId` e filtros) rejeitam caracteres de controle e UTF-8 inválido (`400`); o corpo da requisição é limitado a 1 MiB (`413`) e o servidor tem timeouts de leitura, escrita e ociosidade.
+- **Erros e logs**: respostas `500` devolvem um texto genérico, e o erro real (inclusive os do PostgreSQL) só é registrado nos logs; um erro do banco ao gravar uma transação `FAILED` prevalece sobre o erro de negócio (`500` e rollback); os logs das requisições mascaram os campos sensíveis (seção 6.9) e o logger do GORM parametriza as consultas; as mensagens de erro não carregam documentos. A API ainda não tem autenticação e só deve ser exposta em uma rede privada.
+- **Estouro de saldo e ativos inativos**: um aumento que passaria do limite `int64` da carteira (seção 4.5) é rejeitado em toda operação de saldo (`422`, gravado como `FAILED`, carteiras inalteradas), e as transações de um ativo `INACTIVE`, de qualquer tipo, inclusive reversões, são rejeitadas com `400` (gravadas como `FAILED`): os saldos que restam não podem ser movidos nem sacados enquanto o ativo estiver `INACTIVE`.
+- **Criação atômica de titular e carteira**: um novo titular é criado na mesma transação de banco da sua carteira (`INSERT ... ON CONFLICT DO NOTHING` seguido de nova consulta), então requisições concorrentes compartilham um único titular e uma carteira rejeitada não deixa nenhum para trás. Desativar uma carteira a trava (`FOR UPDATE`) numa transação de banco, então uma alteração concorrente de saldo não é sobrescrita.
+- **Outras regras de entrada**: os campos de texto de uma conta externa são aparados e a moeda de uma conta bancária deve ter 3 letras maiúsculas (contas repetidas continuam permitidas); uma cotação não pode ser registrada com mais de 5 minutos no futuro (`400`).
 - **Entidades contábeis, de ativos, de cotações e de contas externas** modeladas no domínio e mapeadas no banco.
 - **Repositório genérico** com filtros por exemplo, joins e transações (`WithDB`).
 - **Migrações com Atlas** geradas a partir dos modelos GORM e sincronizadas com eles.
 - **Constraints no banco**: `CHECK` de valor positivo (`transactions.amount`, `ledger_entries.amount`), de saldos não negativos (`wallets`) e de direção válida (`ledger_entries.direction`), além de `UNIQUE (ledger_transaction_id, sequence)`.
 - **Observabilidade**: log estruturado de cada requisição e resposta (parâmetros, corpo, IP, `requestId`, status, duração) e logs com contexto por handler.
+- **Documentação da API (Swagger)**: especificação OpenAPI 3.1 montada na inicialização a partir da documentação de cada rota (`RouteDocs`) e dos tipos e tags do código, com [openapi-go](https://github.com/swaggest/openapi-go), e exposta sem autenticação: o Swagger UI em `/docs` e a especificação em `/docs.json`. Só é exposta quando `APP_ENV` é exatamente `dev`: um valor ausente ou diferente a desativa.
 - **Configuração por variáveis de ambiente**, Docker Compose (PostgreSQL e Redis) e Makefile.
 - **Testes unitários** das operações de saldo da carteira (inclusive erros), do efeito e da reversão de cada tipo de transação, da preservação dos saldos quando falta saldo e da validação da entrada e das carteiras de cada tipo.
 
-## 6. Conceitos planejados (não implementados)
+## 6. Conceitos: implementados e planejados
+
+As seções 6.1 (partidas dobradas) e 6.2 (reversões contábeis) descrevem regras que **já estão implementadas** (ver a seção 5); as demais seções são planejadas.
 
 ### 6.1 Partidas dobradas
 
@@ -367,7 +399,7 @@ Por isso um depósito é um **crédito** no saldo do titular, assim como o "cré
 
 Regras: equilíbrio, atomicidade, imutabilidade, reversão (em vez de edição), separação por ativo e rastreabilidade (todo lançamento pertence a uma transação identificável).
 
-Contabilização prevista para cada operação:
+Contabilização conceitual de cada operação (a contabilização implementada, com as três etapas de uma transferência, está em [Contabilização das operações](./chart-of-accounts.pt-br.md#contabilização-das-operações)):
 
 | Operação | Débito | Crédito |
 |---|---|---|
@@ -383,7 +415,7 @@ A contrapartida real de um rendimento depende da origem econômica dele. Pode se
 
 ### 6.2 Reversões contábeis
 
-- Só transações contabilizadas podem ser revertidas, e **uma única vez**.
+- Só transações contabilizadas podem ser revertidas, e **uma única vez**. Implementado: uma transação sem `LedgerTransaction` contabilizada é rejeitada com `400`.
 - A reversão cria uma nova `Transaction` (`REVERSAL`) e uma nova `LedgerTransaction`, com os lançamentos invertidos. As duas ficam ligadas por `ReversalOriginID`. A original fica intacta.
 - Campos que podem ser acrescentados: `ReversedBy` e `ReversalReason`.
 - **Reversão não é cancelamento.** Uma transação pendente é cancelada liberando o valor reservado (status `CANCELLED`). Uma transação contabilizada precisa de reversão.
@@ -407,7 +439,7 @@ O plano é começar pela criação de transações.
 
 ### 6.5 Conciliação e reconstrução de saldos
 
-- **Equilíbrio**: validar Σ débitos − Σ créditos = 0 por ativo em cada contabilização.
+- **Equilíbrio**: validar Σ débitos − Σ créditos = 0 por ativo em cada contabilização (já validado por `validateLedgerEntries` antes de gravar).
 - **Conciliação** (`ReconciliationService`): comparar os saldos materializados (livre, reservado, retido) com os saldos calculados pelo ledger, gerar relatórios de divergência e **não** corrigir nada automaticamente.
 - **Reconstrução** (`BalanceReconstructionService`): recalcular o saldo de uma conta ou carteira a partir dos lançamentos, ordenados e interpretados pelo saldo normal, inclusive em uma data passada.
 - **Snapshots** (`BalanceSnapshot`: `LedgerAccountID`, ativo, saldos de débito e crédito, `LastEntrySequence`) para acelerar reconstruções. Snapshots e saldos materializados são **projeções** e nunca substituem os lançamentos.
@@ -483,7 +515,7 @@ Como proteger os dados:
 Impacto no Ledger:
 
 - A validação do documento (`validateOwner`) e o uso de `UniqueIdentifier` na busca do titular mudam de lugar ou passam a usar a referência opaca.
-- O corpo das requisições é gravado nos logs (`requestLogger`), inclusive o documento enviado na criação da carteira. Ele precisa ser mascarado, senão os logs continuam expondo os dados.
+- Os logs das requisições já mascaram os campos sensíveis (`uniqueIdentifier`, `accountNumber`, `iban`, `bic`, `routingCode`, `branchCode`, `cryptoAddress`, `cryptoMemo`...) em qualquer profundidade do corpo e nos parâmetros de consulta, omitem corpos que não são JSON ou são grandes demais, e o logger do GORM parametriza as consultas, então os dados ficam fora dos logs. Os nomes dos campos mascarados mudarão quando os dados forem para a aplicação separada.
 - Os titulares, as contas e as chaves já cadastrados precisam ser migrados, e as colunas em texto puro, removidas.
 
 A definir: o nome da aplicação, se o Payments lê os dados direto dela ou por meio do Ledger, como os secrets são guardados e trocados, e como excluir os dados de um titular (LGPD/GDPR) sem perder o histórico financeiro.
@@ -500,13 +532,14 @@ TigerBeetle, Formance, Modern Treasury (ledger), PostgreSQL (isolamento e lockin
 
 ## 7. Divergências entre o código e o modelo planejado
 
-- As transações **alteram os saldos diretamente** e não geram `LedgerTransaction` nem `LedgerEntry`.
-- `DEPOSIT` e `WITHDRAWAL` alteram só a carteira interna. A contrapartida externa (conta bancária ou contábil, como as reservas da plataforma) ainda não é registrada.
-- `REVERSAL` desfaz o efeito nos saldos, mas ainda não gera lançamentos contábeis invertidos.
-- Carteiras `CHECKING_EXTERNAL` e `CRYPTO_EXTERNAL` não podem ser criadas pela API, porque ela não recebe `AccountID`.
+- As transações criadas **antes** de a contabilização no ledger existir não têm `LedgerTransaction` nem `LedgerEntry` (não foram preenchidas retroativamente) e, por isso, não podem ser revertidas (`400`).
+- `PURCHASE` e `SALE` com uma única carteira contabilizam apenas uma metade da conversão entre ativos (pela `3101`), já que uma transação tem um único ativo. O sistema não liga as duas metades.
+- `WITHDRAWAL` e `FEE` sem carteira de destino de um ativo `UNBACKED` (como `POINTS`) não têm conta contábil de contrapartida e são rejeitados (`400`, gravados como `FAILED`).
+- As carteiras `CHECKING_EXTERNAL` e `CRYPTO_EXTERNAL` podem ser criadas, mas ainda não são usadas em pagamentos e transferências para fora da plataforma, e as chaves de pagamento (`AccountIdentifier`) não podem ser cadastradas pela API.
 - A unicidade `ATIVO:TITULAR:TIPO` entre as carteiras ativas ainda não é garantida: o mesmo titular pode ter duas carteiras `ACTIVE` do mesmo ativo e tipo.
-- As validações de conta externa, cotação, conta contábil e lançamentos existem, mas ainda não são chamadas. Os seeds de ativos, cotações e plano de contas gravam direto no banco, sem passar por elas.
+- Os lançamentos ainda não são imutáveis no banco (`UPDATE` e `DELETE` não são bloqueados) e os saldos das carteiras não são conciliados automaticamente com os lançamentos. Os seeds ainda gravam direto no banco, sem passar pelas validações.
 - Titulares cadastrados antes da validação podem ter documentos inválidos ou `COUNTRY_UNKNOWN`, e continuam sendo encontrados pela busca.
+- A API ainda não tem autenticação nem autorização e só deve ser exposta em uma rede privada (ver a seção 6.10).
 
 ## 8. Checklist de funcionalidades e conceitos
 
@@ -522,13 +555,14 @@ TigerBeetle, Formance, Modern Treasury (ledger), PostgreSQL (isolamento e lockin
 - [x] Entidade de cotações modelada (`AssetPrice`)
 - [x] Entidades de conta externa e chaves de pagamento modeladas (`Account`, `AccountIdentifier`)
 - [x] Seed de ativos suportados
+- [x] Validar o limite do `int64`: casas decimais por ativo, saldo total da carteira e valor da requisição
 - [x] Plano de contas inicial cadastrado (seed de `LedgerAccount`, ver [`chart-of-accounts.pt-br.md`](./chart-of-accounts.pt-br.md))
-- [x] Validar a compatibilidade entre `NormalBalanceDirection` e `LedgerAccount.Type` (`validateLedgerAccount`, a ser chamada no cadastro de contas contábeis)
+- [x] Validar a compatibilidade entre `NormalBalanceDirection` e `LedgerAccount.Type` (`validateLedgerAccount`, chamada quando as contas contábeis de um novo ativo são criadas)
 - [x] Validar o titular na criação: `OwnerType` (`INDIVIDUAL` | `COMPANY`), `CountryCode` suportado (`BR`, `US` ou `EU`) e documento não vazio
 - [x] Validar o formato do documento conforme o país e o tipo do titular (dígitos verificadores de CPF/CNPJ, numéricos ou alfanuméricos, e formato de SSN/EIN)
-- [x] Validar os campos da conta externa conforme o `Kind` (`validateAccount`, a ser chamada no CRUD de contas externas)
-- [x] Validar que o `Price` de uma cotação é positivo (`validateAssetPrice`, a ser chamada no cadastro de cotações)
-- [x] Validar que o ativo de um `LedgerEntry` é o mesmo da sua `LedgerAccount` (`validateLedgerEntries`, a ser chamada ao gerar os lançamentos)
+- [x] Validar os campos da conta externa conforme o `Kind` (`validateAccount`, chamada por `POST /account`)
+- [x] Validar que o `Price` de uma cotação é positivo (`validateAssetPrice`, chamada por `POST /asset-price`)
+- [x] Validar que o ativo de um `LedgerEntry` é o mesmo da sua `LedgerAccount` (`validateLedgerEntries`, chamada ao contabilizar cada transação)
 - [x] Aceitar lançamentos só em contas contábeis `ACTIVE` (`validateLedgerEntries`)
 - [x] Validar que a `Sequence` dos lançamentos de uma `LedgerTransaction` começa em 1 e não tem lacunas (`validateLedgerEntries`)
 - [x] Regra de conta externa por `WalletType` (obrigatória, opcional ou proibida)
@@ -558,10 +592,12 @@ TigerBeetle, Formance, Modern Treasury (ledger), PostgreSQL (isolamento e lockin
 - [x] Consultar carteira com ativo, titular e conta externa
 - [x] Desativar carteira preservando o histórico
 - [x] Novas carteiras com saldos zerados
-- [ ] Vincular conta externa (`Account`) pela API, habilitando `CHECKING_EXTERNAL` e `CRYPTO_EXTERNAL`
-- [ ] Validar que a conta externa de uma carteira pertence ao mesmo titular
-- [ ] CRUD de contas externas e chaves de pagamento
-- [ ] Endpoints de ativos e cotações
+- [x] Vincular conta externa (`Account`) pela API, habilitando `CHECKING_EXTERNAL` e `CRYPTO_EXTERNAL`
+- [x] Validar que a conta externa de uma carteira pertence ao mesmo titular e tem o tipo correspondente ao da carteira
+- [ ] Consulta, alteração e exclusão de contas externas, e CRUD de chaves de pagamento (só existe a criação de contas)
+- [x] Endpoints de criação de ativos e cotações
+- [x] Criar titulares, ativos (com suas contas contábeis), cotações e contas externas pela API, com `409` para titulares e ativos duplicados
+- [x] Rejeitar a criação de carteiras de ativos `INACTIVE`
 
 ### Transações
 
@@ -577,17 +613,18 @@ TigerBeetle, Formance, Modern Treasury (ledger), PostgreSQL (isolamento e lockin
 - [x] Transações com carteira opcional (`YIELD`, `SALE`, `FEE`, `PURCHASE`) e entre carteiras de tipos diferentes
 - [x] Reversão de transações concluídas, ligada à original e sem reversão dupla
 - [x] Respostas `400`/`404`/`422` conforme o tipo de erro da transação
-- [ ] Registrar a contrapartida externa de depósitos e saques (conta externa ou contábil)
+- [x] Rejeitar ativos `INACTIVE` e estouro de saldo nas transações
+- [x] Registrar no ledger a contrapartida externa de depósitos e saques (reservas da plataforma `1001`)
 - [ ] Cancelamento de transações pendentes (`CANCELLED`)
 
 ### Núcleo contábil (Marco 1)
 
-- [ ] Gerar `LedgerTransaction` e `LedgerEntry` para cada transação
-- [ ] Validar o equilíbrio débito = crédito por ativo
+- [x] Gerar `LedgerTransaction` e `LedgerEntry` para cada transação
+- [x] Validar o equilíbrio débito = crédito por ativo
 - [ ] Lançamentos imutáveis (bloquear `UPDATE`/`DELETE` depois de `POSTED`)
-- [ ] Referência à carteira afetada em `LedgerEntry`
+- [x] Referência à carteira afetada em `LedgerEntry`
 - [x] Contas contábeis por estado de saldo (disponível, reservado, retido: `2001`, `2002` e `2003` no seed do plano de contas)
-- [ ] Reversões contábeis ligadas à original, sem reversão dupla
+- [x] Reversões contábeis ligadas à original, sem reversão dupla
 - [ ] Idempotência das requisições (`IdempotencyKey`)
 - [x] Bloqueio pessimista (`SELECT ... FOR UPDATE`) em ordem determinística
 - [ ] Optimistic locking com `Wallet.Version`
@@ -599,7 +636,7 @@ TigerBeetle, Formance, Modern Treasury (ledger), PostgreSQL (isolamento e lockin
 
 - [x] Tipo de transação `YIELD`
 - [x] Modelagem de cotações (`AssetPrice`)
-- [ ] Contabilização de rendimentos (despesa/obrigação × passivo do usuário)
+- [x] Contabilização de rendimentos (despesa `5001`/`5002` × passivo do usuário `2001`; a contrapartida como obrigação não é modelada)
 - [ ] Cálculo do valor de mercado das carteiras a partir das cotações
 
 ### Auditoria e observabilidade
@@ -626,9 +663,16 @@ TigerBeetle, Formance, Modern Treasury (ledger), PostgreSQL (isolamento e lockin
 - [x] Docker Compose (PostgreSQL e Redis)
 - [x] Makefile (run, build, test, migrações)
 - [x] Health check
-- [ ] Documentação da API (OpenAPI/Swagger) apenas em modo desenvolvimento
+- [x] Raiz de composição (`packages/container`) compartilhada pela API e pelos futuros consumidores de fila
+- [x] Limite do corpo da requisição (1 MiB), timeouts do servidor e respostas `500` genéricas, com os erros reais só nos logs
+- [x] Documentação da API (OpenAPI/Swagger) apenas em modo desenvolvimento
 - [ ] Uso do Redis (cache)
 - [ ] Lint (`go vet`, `golangci-lint`) e CI
+
+### Diagramas
+
+- [ ] Desenhar os principais fluxos no [Mermaid](https://mermaid.js.org/intro/) (ex.: criação de transação com a contabilização, reversão, criação de carteira com o titular e a integração com o Payments), dentro dos documentos Markdown para que o GitHub os renderize
+- [ ] Desenhar o banco de dados no [DBDiagram](https://dbdiagram.io/home) (DBML), com as tabelas, colunas, índices e relacionamentos, mantido em sincronia com as migrações
 
 ### Integração com o Payments
 
@@ -649,7 +693,7 @@ TigerBeetle, Formance, Modern Treasury (ledger), PostgreSQL (isolamento e lockin
 - [ ] HMAC determinístico do documento para busca e unicidade
 - [ ] Guardar os secrets fora do banco, com versão e troca
 - [ ] Trocar os dados pessoais e bancários do Ledger por referências opacas e migrar os registros existentes
-- [ ] Mascarar dados pessoais e bancários nos logs das requisições
+- [x] Mascarar dados pessoais e bancários nos logs das requisições (e parametrizar os logs do banco)
 - [ ] Auditoria das leituras dos dados
 
 ### Identidade e segurança (fase 4)

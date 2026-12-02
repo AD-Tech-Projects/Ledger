@@ -4,7 +4,7 @@ import "github.com/AD-Tech-Projects/Ledger/packages/domain"
 
 type OwnerModel struct {
 	BaseModel
-	UniqueIdentifier string `gorm:"not null;uniqueIndex"`
+	UniqueIdentifier string `gorm:"not null;uniqueIndex:idx_owners_unique_identifier,where:deleted_at IS NULL"`
 	OwnerType        string `gorm:"not null"`
 	CountryCode      string `gorm:"not null;size:2;default:''"`
 }

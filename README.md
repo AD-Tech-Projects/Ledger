@@ -13,6 +13,7 @@ A financial system in Go built around a **double-entry bookkeeping ledger**, wit
 | Database | PostgreSQL |
 | ORM | [GORM](https://gorm.io) |
 | Migrations | [Atlas](https://atlasgo.io) + `atlas-provider-gorm` |
+| API documentation | Swagger UI with OpenAPI 3.1, built at runtime by [openapi-go](https://github.com/swaggest/openapi-go) |
 | Logging | [`Go-Libs/logger`](https://github.com/AD-Tech-Projects/Go-Libs) |
 | Cache | Redis (provisioned in `docker-compose.yml`, not used yet) |
 
@@ -69,7 +70,7 @@ make migrate-hash                        # recomputes migrations/atlas.sum after
 
 ### 5. Register the assets
 
-Wallet creation looks up the asset by its code, so the supported assets must exist. The seed in `seeds/` registers `BRL`, `USD`, `EUR`, `BTC`, `ETH`, `USDT` and `POINTS` (internal currency, 1 point = R$ 0.50), plus one reference price per asset quoted in USD:
+Wallet creation looks up the asset by its code, so the supported assets must exist (new ones can also be registered with `POST /asset`, which creates their ledger accounts). The seed in `seeds/` registers `BRL`, `USD`, `EUR`, `BTC`, `ETH`, `USDT` and `POINTS` (internal currency, 1 point = R$ 0.50), plus one reference price per asset quoted in USD:
 
 ```bash
 make seed   # atlas migrate apply --dir file://seeds (revisions kept in the ledger_seeds schema)
@@ -85,7 +86,7 @@ make run            # go run ./main.go
 make build && ./out/app
 ```
 
-The API listens on `http://localhost:${APP_PORT}` (default `3000`):
+The API listens on `http://localhost:${APP_PORT}` (default `3000`). Besides the wallets and transactions, it creates owners, assets, asset prices and external accounts (`POST /owner`, `/asset`, `/asset-price` and `/account`). Each completed transaction is also posted to the ledger as a `LedgerTransaction` with its balanced `LedgerEntry` records:
 
 ```bash
 curl http://localhost:3000/health   # OK
@@ -106,7 +107,8 @@ The current tests are unit tests and do not use a database. They cover:
 - the effect of each transaction type, including those involving a single wallet or wallets of different types;
 - the reversal of each type, which must restore the initial balances;
 - the preservation of the balances when the balance is insufficient;
-- the validation of the input and of the wallets of each transaction type.
+- the validation of the input and of the wallets of each transaction type;
+- the ledger validations (balanced entries per asset) and the posting of each transaction type.
 
 ## API
 
@@ -116,11 +118,15 @@ The routes are documented in [`packages/api/doc.go`](./packages/api/doc.go), in 
 go doc ./packages/api
 ```
 
+In development, the Swagger UI is available at `http://localhost:3000/docs` and the specification at `/docs.json`. They are only exposed when `APP_ENV` is exactly `dev`. The specification is built at startup from the documentation of each route (`handlers.RouteDocs`) and from the types and tags of the code, so there is nothing to generate.
+
+The API has no authentication yet: expose it only on a private network. `500` responses are generic (the real errors, including the database ones, are only logged), the request logs mask personal and banking data, and the request body is limited to 1 MiB.
+
 ## Project structure
 
 ```text
 .
-├── main.go                         # Loads .env, connects to the database, wires the handlers and starts the server
+├── main.go                         # Loads .env, connects to the database, builds the container and starts the server
 ├── loader/main.go                  # Exports the GORM models schema to Atlas
 ├── migrations/                     # Versioned SQL migrations (Atlas)
 ├── seeds/                          # Versioned SQL seeds: assets, reference prices and chart of accounts (Atlas)
@@ -128,8 +134,9 @@ go doc ./packages/api
 │   ├── project-overview.md         # Purpose, domain concepts and roadmap
 │   └── chart-of-accounts.md        # Initial chart of accounts
 ├── packages/
-│   ├── api/                        # Gin routes, HTTP logging middleware and recovery (documented in api/doc.go)
-│   │   └── handlers/               # HTTP input/output, payload validation and error mapping
+│   ├── api/                        # Gin router, HTTP logging, recovery and health check (documented in api/doc.go)
+│   ├── handlers/                   # HTTP input/output, payload validation and error mapping
+│   ├── container/                  # Composition root: shared repositories and services, API and consumers entry points
 │   ├── services/                   # Use cases, validations, balance operations and transaction control
 │   │   └── helpers/                # Document normalization and validation (CPF, CNPJ, SSN, EIN) and string helpers
 │   ├── domain/                     # Entities and enums (documented in domain/doc.go)

@@ -42,17 +42,19 @@ Among the next steps are the **Payments** service, which will manage the integra
 
 The project has a layered HTTP API (API → Handlers → Services → Domain → Repositories → PostgreSQL/GORM) that allows:
 
-- creating, listing, querying and deactivating **wallets**, creating the **owner** automatically when it does not exist (looked up by the `COUNTRY:TYPE:DOCUMENT` identifier);
-- creating, listing and querying **transactions** of 12 types, which change the wallet balances inside an atomic database transaction.
+- creating, listing, querying and deactivating **wallets**, creating the **owner** automatically when it does not exist (looked up by the `COUNTRY:TYPE:DOCUMENT` identifier) or using an existing one (`owner.id`), optionally linking an **external account** (`wallet.accountId`);
+- creating, listing and querying **transactions** of 12 types, which change the wallet balances and post the corresponding ledger entries inside an atomic database transaction;
+- creating **owners**, **assets** (with the ledger accounts of the chart of accounts), **asset prices** and **external accounts** (`Account`).
 
-The accounting entities (`LedgerAccount`, `LedgerTransaction`, `LedgerEntry`), the asset entities (`Asset`, `AssetPrice`) and the external account entities (`Account`, `AccountIdentifier`) are already **modeled and mapped in the database**. There are still **no services that use them**: transactions change the wallet balances, but **do not generate ledger entries** yet.
+The accounting entities (`LedgerAccount`, `LedgerTransaction`, `LedgerEntry`), the asset entities (`Asset`, `AssetPrice`) and the external account entities (`Account`, `AccountIdentifier`) are **modeled and mapped in the database**. Each `COMPLETED` transaction is also **posted to the ledger**, in the same database transaction that changes the balances: one `POSTED` `LedgerTransaction` with its balanced `LedgerEntry` records (sections 4.9 and 4.10 and [Posting of the operations](./chart-of-accounts.md#posting-of-the-operations)). Transactions created before the posting existed were not backfilled.
 
 ## 3. Architecture
 
 | Layer | Package | Responsibility |
 |---|---|---|
-| API | `packages/api` | Gin routes, structured request/response logs with `requestId`, panic recovery |
-| Handlers | `packages/api/handlers` | Decode the payload, call the services, map errors to HTTP status codes |
+| API | `packages/api` | Gin routes, structured request/response logs with `requestId`, panic recovery, Swagger UI in development (`/docs`) |
+| Handlers | `packages/handlers` | Decode the payload, call the services, map errors to HTTP status codes |
+| Container | `packages/container` | Composition root: builds the repositories and the services once and hands them to the API (`API()`) and to the future queue consumers (`Consumers()`), which share the same instances |
 | Services | `packages/services` | Use cases, validations, UUID generation, transaction control |
 | Domain | `packages/domain` | Entities and enums |
 | Persistence | `packages/infra/database/models` | GORM models and `ToDomain`/`FromDomain` conversion |
@@ -93,7 +95,7 @@ Associations between entities. In the relation `x:y`, each record of the second 
 
 Rules of these associations that the database schema does not guarantee:
 
-- The external account of a wallet must belong to the same owner as the wallet. This is not validated today.
+- The external account of a wallet must belong to the same owner as the wallet. This is validated on wallet creation (`validateWalletAccount`), but not by the database schema.
 - A transaction can have several reversals in the database (including `FAILED` ones), but the service only accepts one `COMPLETED` reversal per original.
 - The asset of a `LedgerEntry` must be the same as that of its `LedgerAccount`.
 
@@ -110,7 +112,7 @@ There are three different kinds of "account", and they must not be confused:
 The natural person (ownerType: `INDIVIDUAL`) or legal entity (ownerType: `COMPANY`) that owns the wallets and external accounts. It used to be called `AccountHolder` and was renamed to `Owner` because it owns several wallets and external accounts, and not a single account.
 
 - `CountryCode`: country (jurisdiction) of the owner's document, of the `CountryCode` type shared with `Account`: `US`, `BR`, `EU` or `COUNTRY_UNKNOWN`, represented by an empty string. In the database it is `NOT NULL` with default `''` (unknown), so that the existing owners remain valid.
-- `UniqueIdentifier`: unique document (CPF/CNPJ in Brazil, SSN/EIN in the US), with a unique index in the database. The identifier format is `COUNTRY:TYPE:DOCUMENT` (e.g. `BR:INDIVIDUAL:12345678909`), where `COUNTRY` is the `CountryCode`, `TYPE` is the `OwnerType` and `DOCUMENT` is the normalized document, without punctuation, spaces or symbols (only letters and digits). The whole identifier is converted to uppercase, so `ab12` and `AB12` generate the same value. The identifier is built by `buildOwnerUniqueIdentifier` (in `services/owner_service.go`), used both on creation (`Create`) and on lookup (`FindByUniqueIdentifier`, which receives the country, the type and the document). A value that already has three parts separated by `:` is considered ready and is used as is. The API receives the document with or without punctuation, together with `ownerType` and `countryCode`. It is sensitive personal data: it must be normalized and never appear in public audit records. The plan is to store it encrypted in a separate application, with a deterministic HMAC to check uniqueness (section 6.9).
+- `UniqueIdentifier`: unique document (CPF/CNPJ in Brazil, SSN/EIN in the US), with a unique index in the database. The identifier format is `COUNTRY:TYPE:DOCUMENT` (e.g. `BR:INDIVIDUAL:12345678909`), where `COUNTRY` is the `CountryCode`, `TYPE` is the `OwnerType` and `DOCUMENT` is the normalized document, without punctuation, spaces or symbols (only letters and digits). The whole identifier is converted to uppercase, so `ab12` and `AB12` generate the same value. The identifier is built by `resolveOwnerUniqueIdentifier` (in `services/owner_validate.go`), shared by the creation (`Create`), the lookup (`FindByUniqueIdentifier`, which receives the country, the type and the document) and the wallet creation. A value that already has three parts separated by `:` is a pre-built identifier: its document is normalized again and its country and type must be the informed ones, otherwise it is rejected with `400`. The unknown country is accepted on lookup (legacy owners, `:TYPE:DOCUMENT`). The unique index covers only the owners that were not deleted (`WHERE deleted_at IS NULL`), so a soft-deleted owner does not block a new registration. The API receives the document with or without punctuation, together with `ownerType` and `countryCode`. It is sensitive personal data: it must be normalized and never appear in public audit records. The plan is to store it encrypted in a separate application, with a deterministic HMAC to check uniqueness (section 6.9).
 - **Validation on creation** (`validateOwner`, in `services/owner_validate.go`): `OwnerType` must be `INDIVIDUAL` or `COMPANY`, `CountryCode` must be `BR`, `US` or `EU` (a new owner does not accept `COUNTRY_UNKNOWN`, because the document format depends on the country), the identifier must have the country and type of the owner, and the document must be valid for them:
 
   | Country | `INDIVIDUAL` | `COMPANY` |
@@ -121,6 +123,7 @@ The natural person (ownerType: `INDIVIDUAL`) or legal entity (ownerType: `COMPAN
 
   In the CPF and the CNPJ, the letters come before the check digits, which are always numeric. Each character is worth its ASCII code minus 48 (digits keep their value, and `A` = 17), so numeric-only documents are validated by the same rule. Documents with all characters equal (e.g. `111.111.111-11`) are rejected. An invalid owner is rejected with `400`. The lookup by identifier still accepts `COUNTRY_UNKNOWN`, to find owners that are already registered.
 - The `Owner` is not an authentication identity. Login and password will be a separate responsibility.
+- **Creation** (`POST /owner`, `OwnerService.Create`): an owner with the same unique identifier is rejected with `409`, checked before the insert and also when a concurrent insert violates the unique index (the repository exposes it as `repositories.ErrDuplicatedKey`, so the services do not depend on the database driver). The wallet creation finds the owner by the identifier or by `owner.id`, and creates it when it does not exist.
 
 ### 4.2 `Wallet`: wallet
 
@@ -148,7 +151,7 @@ The financial position of an owner in **a single asset** inside the platform, fo
   | `WALLET_CRYPTO_CUSTODY` | `CRYPTO_CUSTODY` | Custody of a crypto asset inside the platform, without yields | Not accepted |
   | `WALLET_CRYPTO_EXTERNAL` | `CRYPTO_EXTERNAL` | Transfers to a crypto wallet outside the platform | Required (crypto address) |
 
-  The external account rule is validated on wallet creation (`walletTypeAccountRules`, in `services/wallet_validate.go`), and an invalid wallet is rejected with `400`. A `YIELD` is only accepted when the wallet that generated the yield is `SAVINGS` or `INVESTMENT` (see section 5). Locking `INVESTMENT` until redemption and using the `*_EXTERNAL` wallets do not exist yet (see the checklist). The type does not change the ledger accounts used: all wallets of an asset use the same accounts of the [chart of accounts](./chart-of-accounts.md).
+  The external account rule is validated on wallet creation (`walletTypeAccountRules`, in `services/wallet_validate.go`), and an invalid wallet is rejected with `400`. A `YIELD` is only accepted when the wallet that generated the yield is `SAVINGS` or `INVESTMENT` (see section 5). The `*_EXTERNAL` wallets require the `accountId` of an external account (`POST /account`) of the same owner with the kind of the type: `BANK` for `CHECKING_EXTERNAL` and `CRYPTO` for `CRYPTO_EXTERNAL` (`validateWalletAccount`), and wallets of an `INACTIVE` asset are not created (`validateWalletAsset`). Locking `INVESTMENT` until redemption and using the `*_EXTERNAL` wallets in payments do not exist yet (see the checklist). The type does not change the ledger accounts used: all wallets of an asset use the same accounts of the [chart of accounts](./chart-of-accounts.md).
 - `Status`: `ACTIVE` | `INACTIVE`. "Deleting" a wallet means deactivating it, which preserves the history.
 - `Version`: reserved for optimistic locking (not applied yet).
 - `AccountID`: external account of the wallet, used as the source of deposits and the destination of withdrawals and payments. It is required, optional or forbidden according to the `Type` (table above). A wallet points to at most one external account, and an external account can serve several wallets of the same owner.
@@ -163,7 +166,7 @@ The owner's financial account **outside the platform**. It is the source and the
 - Bank fields: `Currency`, `InstitutionName`, `BranchCode` (branch), `AccountNumber`, `RoutingCode` (the country's clearing code), `IBAN`, `BIC/SWIFT`.
 - Crypto fields: `CryptoNetwork`, `CryptoAddress`, `CryptoMemo` (memo/tag required by some networks).
 - `CountryCode`: country of the account, of the `CountryCode` type shared with `Owner` (`US`, `BR`, `EU` or `COUNTRY_UNKNOWN`, represented by an empty string, e.g. crypto accounts).
-- **Validation** (`validateAccount`, in `services/account_validate.go`): owner with a valid UUID, known country (accepts `COUNTRY_UNKNOWN`) and fields according to the `Kind`. A `BANK` account requires `Currency` and `AccountNumber` or `IBAN`, and a `CRYPTO` account requires `CryptoNetwork` and `CryptoAddress`. Neither kind accepts the fields of the other. It is not called yet, because there is no creation of external accounts.
+- **Validation** (`validateAccount`, in `services/account_validate.go`): owner with a valid UUID, known country (accepts `COUNTRY_UNKNOWN`) and fields according to the `Kind`. A `BANK` account requires `Currency` and `AccountNumber` or `IBAN`, and a `CRYPTO` account requires `CryptoNetwork` and `CryptoAddress`. Neither kind accepts the fields of the other. It is called when an external account is created (`POST /account`), after converting the currency to upper-case, and the owner must exist (`404` otherwise). The payment keys cannot be registered through the API.
 
 ### 4.4 `AccountIdentifier`: payment key
 
@@ -174,17 +177,34 @@ An alias that addresses an `Account` on a payment rail without the full banking 
 
 ### 4.5 `Asset`: asset
 
-Generalizes the former fixed list of currencies (`USD`, `EUR`, `BRL`). Wallets, transactions, ledger accounts and entries reference an asset.
+Generalizes the former fixed list of currencies (`USD`, `EUR`, `BRL`). Wallets, transactions, ledger accounts and entries reference an asset. An asset is created by `POST /asset` (`validateAsset`: name, type, status, code with upper-case letters and digits up to 10 characters and 0 to 18 decimal places; a duplicated code is rejected with `409`), which also creates its ledger accounts in the same database transaction: `1001`, `2001`, `2002`, `2003`, `3101`, `4001` and `5001` for `FIAT` and `CRYPTO`, and `2001`, `2002`, `2003`, `3101` and `5002` for `UNBACKED`.
 
 - `Type`: fiat currencies (`FIAT`) such as BRL, USD and EUR; cryptocurrencies (`CRYPTO`) such as BTC, ETH and USDT; unbacked assets (`UNBACKED`) such as `POINTS`.
 - `DecimalPlaces`: the precision of the asset. Amounts are stored as `value × 10^DecimalPlaces` in `int64`, **never as float**. Examples: R$ 100.50 = `10050` (2 decimal places); 0.00000001 BTC = `1` (8 decimal places).
+- **Balance limit.** The largest `int64` is `9223372036854775807`, about 9.22 quintillion in the smallest unit. It limits each transaction and the total of each wallet (free, reserved and on hold together):
+
+  | Decimal places | Limit per wallet | Example |
+  |---|---|---|
+  | 2 | about 92 quadrillion | BRL, USD, EUR |
+  | 6 | about 9.22 trillion | USDT |
+  | 8 | about 92 billion | BTC |
+  | 9 | about 9.22 billion | Limit accepted for new assets |
+  | 18 | about 9.22 | ETH |
+
+  ETH keeps its 18 places (wei), because a wallet with more than 9.22 ETH is considered unlikely. Whoever needs more has to split it between wallets. Other cryptocurrencies also use 18 places on their network, and for the ones of low unit value (e.g. SHIB) 9.22 units would be worth almost nothing. Validations:
+
+  - **Asset creation** (`validateAsset`): at most 9 decimal places, except for the assets of high unit value listed in `highPrecisionAssets` (only ETH), which accept up to 18, the most an `int64` supports. A token with 18 places must be registered with at most 9, losing the smaller fractions.
+  - **Credit to a wallet** (`validateWalletCapacity`): rejected with `422` and recorded as `FAILED` when the total of the wallet would exceed the limit, with the limit in units in the message. It applies to every type that credits a wallet, including reversals.
+  - **Amount of a request**: a number above the limit is rejected with `400`, naming the field.
+
+  Sums of several wallets or entries (e.g. the total of an account in the ledger) may exceed `int64`, so they must be done with `numeric` in the database or `big.Int` in Go. JSON numbers above 2^53 lose precision in JavaScript clients, which happens from about 0.009 ETH.
 - Amounts of different assets are **never added together nor offset against each other**.
 
 ### 4.6 `AssetPrice`: price
 
 Price history of an asset (`Asset`) expressed in another one (`QuoteAsset`), for example 1 BTC = R$ 350,000.00 on a date. It is used to calculate the **market value** of the wallets without changing their balances.
 
-- `Price` is the value of **one unit** of the asset in the **smallest unit of the `QuoteAsset`**. In USD (2 decimal places), 1 BTC = US$ 95,000.00 is `9500000`. It must be positive (`validateAssetPrice`, in `services/asset_price_validate.go`, which also requires both assets and `RecordedAt`; it is not called yet, because prices cannot be registered through the API).
+- `Price` is the value of **one unit** of the asset in the **smallest unit of the `QuoteAsset`**. In USD (2 decimal places), 1 BTC = US$ 95,000.00 is `9500000`. It must be positive (`validateAssetPrice`, in `services/asset_price_validate.go`, which also requires both assets and `RecordedAt`; it is called by `POST /asset-price`, which finds both assets by code (`404` when unknown) and uses the current time when `recordedAt` is omitted).
 - The seed stores one price per asset in USD (the fiat currency most used for quotes), including `USD` quoted in itself (`100`). `POINTS` is derived from R$ 0.50 × the BRL price (US$ 0.18), that is, `9`. For small prices the integer in cents loses precision (BRL and POINTS).
 - **Appreciation is not yield.** If 1 BTC goes from R$ 300 thousand to R$ 350 thousand, the owner's quantity stays the same and there is no transaction. A yield (`YIELD`) increases the **quantity** of assets and generates entries.
 
@@ -209,7 +229,7 @@ A financial operation requested from the platform. It describes **what** happene
   | | `TRANSACTION_HOLD` | `HOLD` | Hold of balance due to a pending operation or dispute (free → on hold) |
   | | `TRANSACTION_UNHOLD` | `UNHOLD` | Release of the balance on hold (on hold → free) |
 
-  The accepted wallets and the effect of each type on the balances are in section 5. The planned posting of each type is in [Posting of the operations](./chart-of-accounts.md#posting-of-the-operations).
+  The accepted wallets and the effect of each type on the balances are in section 5. The posting of each type is in [Posting of the operations](./chart-of-accounts.md#posting-of-the-operations).
 - Status (`TransactionStatus`): `PENDING` → `COMPLETED` | `FAILED`. Transactions rejected by a business rule are also recorded, as `FAILED`.
 - `SourceWalletID` and `DestinationWalletID` are optional, because not every operation has both sides.
 - `ReferenceID`: identifies the operation or external event that originated the transaction (e.g. purchase order ID, payment schedule ID).
@@ -260,7 +280,7 @@ The accounting record of a `Transaction`. It groups the entries generated by tha
 - `Status`: `PENDING` → `POSTED` | `FAILED`. This cycle is independent of the `Transaction` status.
 - `PostedAt`: the moment of the posting.
 - `ReversalOriginID`: the reversed posting, when this one is a reversal. The reversal reproduces the original entries with the directions inverted, and the net effect is zero.
-- After `POSTED`, it is **immutable**.
+- After `POSTED`, it is **immutable** (not enforced by the database yet). Every `COMPLETED` transaction has one `POSTED` ledger transaction, persisted in the same database transaction as the balances (`LedgerService`); `FAILED` transactions have none.
 
 ### 4.10 `LedgerEntry`: entry
 
@@ -269,8 +289,8 @@ An **immutable** debit or credit line in the ledger. This is where the **amounts
 - `Amount` is always positive. The side comes from `Direction` (`DEBIT` | `CREDIT`), in a single column instead of separate debit and credit columns.
 - `AssetID` must be the same asset as the ledger account's.
 - `Sequence` gives a deterministic order to the entries of the same `LedgerTransaction`, starting from 1. It is used for ordering, auditing, replay and detection of missing or duplicate entries. It is **not** the global chronological order of the ledger.
-- `validateLedgerEntries` (in `services/ledger_validate.go`) checks the entries of a `LedgerTransaction`, each one with its ledger account loaded: all from the same posting, positive `Amount`, valid `Direction`, `ACTIVE` account of the same asset as the entry, and `Sequence` from 1 to the number of entries, without gaps or repetitions (in any order). The balance Σ debits = Σ credits per asset is not checked yet.
-- The plan is to add a reference to the affected wallet (`WalletID`). This way, a single ledger account holds the aggregate balance of all users, and the entry identifies the individual wallet.
+- `validateLedgerEntries` (in `services/ledger_validate.go`) checks the entries of a `LedgerTransaction`, each one with its ledger account loaded: all from the same posting, positive `Amount`, valid `Direction`, `ACTIVE` account of the same asset as the entry, and `Sequence` from 1 to the number of entries, without gaps or repetitions (in any order). It also requires at least two entries and, for each asset, Σ debits = Σ credits (compared with exact sums, which may exceed `int64`, since a transfer posts its amount 3 times).
+- `WalletID` is the optional wallet affected by the entry. The entries of the users' balance accounts (`2001`, `2002` and `2003`) carry it, so a single ledger account holds the aggregate balance of all users while the entry identifies the individual wallet; the entries of the other accounts have no wallet. The balance of each wallet can be rebuilt from its entries.
 
 ## 5. Implemented concepts
 
@@ -280,7 +300,7 @@ An **immutable** debit or credit line in the ledger. This is where the **amounts
 - **Initial chart of accounts seed** (`make seed`): 47 `LedgerAccount` records (one base account per asset, code `BASE-ASSET`, all `ACTIVE`), idempotent by `code` and according to the [Initial Chart of Accounts](./chart-of-accounts.md).
 - **Each wallet holds a single asset** and is linked to an owner. The owner is created automatically when it does not exist, and its document is unique.
 - **Owner validation**: type, country and document (numeric or alphanumeric CPF/CNPJ, with check digits; SSN/EIN), with `400` for an invalid owner (section 4.1).
-- **Validations ready for the next features**: external account by `Kind`, positive price, compatibility between `NormalBalanceDirection` and `Type`, and entries (active account, same asset and `Sequence` without gaps). They are not called yet, because these flows do not exist.
+- **Validations used by the creation flows**: owner, asset, external account by `Kind`, positive price, compatibility between `NormalBalanceDirection` and `Type` (also when the ledger accounts of a new asset are built), and entries (active account, same asset, `Sequence` without gaps, at least two entries and debits = credits per asset).
 - **Six wallet types** (`WalletType`), with the external account rule of each type validated on creation: required in `CHECKING_EXTERNAL` and `CRYPTO_EXTERNAL`, forbidden in `SAVINGS` and `CRYPTO_CUSTODY`, optional in `CHECKING_CUSTODY` and `INVESTMENT`.
 - **New wallets start with zero balances.** "Deleting" means deactivating (`INACTIVE`), and the soft delete preserves the history.
 - **Transaction validations**: supported type, positive amount, wallets accepted by the type, distinct and active wallets of the same asset, and sufficient balance. The wallets can be of different types and owners, but a `YIELD` must be generated by a `SAVINGS` or `INVESTMENT` wallet: the source, when informed (the yield can then be credited to a wallet of another type), or the destination.
@@ -300,17 +320,29 @@ An **immutable** debit or credit line in the ledger. This is where the **amounts
 
 - **Transaction reversal** (`REVERSAL`): requires `reversalOriginId` and a `COMPLETED` original that is not a reversal and has not been reversed. The amount is the same as the original. The reversal swaps source and destination (in balance state changes, it keeps the wallet; in the reversal of a `YIELD`, it leaves out the generating wallet, which was never debited) and applies the opposite effect. The link to the original is in `ReversalOriginID`.
 - **Concurrency**: the wallets are locked with `SELECT ... FOR UPDATE`, always in the same ID order, and the original transaction of a reversal is also locked. This avoids inconsistent balances, deadlocks and duplicate reversals. It was tested with concurrent transfers against PostgreSQL.
-- **Atomicity**: wallet locking, validation, balance updates and the recording of the transaction happen in a single database transaction. A transaction rejected after loading the wallets is recorded as `FAILED` in that same database transaction, without changing the balances.
-- **Complete transaction through the API**: `AssetID` comes from the wallets, and `Description`, `ReferenceID` and `ReversalOriginID` are informed in the request. Errors become `400` (invalid), `404` (wallet not found) and `422` (insufficient balance).
+- **Atomicity**: wallet locking, validation, balance updates and the recording of the transaction happen in a single database transaction. A transaction rejected after loading the wallets is recorded as `FAILED` in that same database transaction, without changing the balances. The ledger transaction and its entries are persisted in that same database transaction, and errors of the database roll everything back.
+- **Complete transaction through the API**: `AssetID` comes from the wallets, and `Description`, `ReferenceID` and `ReversalOriginID` are informed in the request. Errors become `400` (invalid), `404` (wallet not found) and `422` (insufficient balance, or a ledger account missing or inactive: `ErrLedgerNotConfigured`).
+- **Ledger posting** (`LedgerService`, `ledger_operations.go`): after the balance effect is applied in memory and before the wallets are saved, the entries that mirror it are built, validated (`validateLedgerAccount`, `validateLedgerEntries`) and then saved with the `POSTED` ledger transaction. The ledger accounts are loaded by code (`BASE-ASSET`) inside the database transaction. `PURCHASE` and `SALE` with a single wallet go through `3101`, and `UNBACKED` assets use `5002` for deposits and yields, rejecting `WITHDRAWAL` and `FEE` without a destination wallet (`400`, `FAILED`). A missing, inactive or invalid ledger account leaves the transaction `FAILED` (`422`).
+- **Ledger reversal**: a `REVERSAL` posts the entries of the original ledger transaction with the directions inverted (same accounts, amounts and wallets), in the reverse order, linking the new ledger transaction to the original (`ReversalOriginID`). A transaction without a `POSTED` ledger transaction (created before the posting existed) is rejected with `400` and recorded as `FAILED`.
+- **Creation endpoints**: `POST /owner`, `/asset`, `/asset-price`, `/account`, `/wallet` and `/transaction` (see [`packages/api/doc.go`](../packages/api/doc.go)), with `409` for duplicated owners and assets.
+- **Composition root** (`packages/container`): `main.go` builds the container once from the database connection; `API()` and `Consumers()` lazily build and always return the same instance, over the same repositories and services. No consumer exists yet.
+- **Input hardening**: identifiers in any UUID format are converted to the canonical form (lower-case, hyphenated) before being compared or locked, so an informed wallet is never ignored; free-text inputs (asset name, external account fields, `description`, `referenceId` and filters) reject control characters and invalid UTF-8 (`400`); the request body is limited to 1 MiB (`413`) and the server has read, write and idle timeouts.
+- **Errors and logs**: `500` responses return a generic text, and the real error (including the PostgreSQL ones) is only logged; a database error while recording a `FAILED` transaction wins over the business error (`500` and rollback); the request logs mask the sensitive fields (section 6.9) and the GORM logger parameterizes the queries; the error messages do not carry documents. The API has no authentication yet and must only be exposed on a private network.
+- **Balance overflow and inactive assets**: an increase that would exceed the `int64` limit of the wallet (section 4.5) is rejected in every balance operation (`422`, recorded as `FAILED`, wallets unchanged), and the transactions of an `INACTIVE` asset, of every type including reversals, are rejected with `400` (recorded as `FAILED`): the balances that remain cannot be moved or withdrawn while the asset is `INACTIVE`.
+- **Atomic owner and wallet creation**: a new owner is created in the same database transaction as its wallet (`INSERT ... ON CONFLICT DO NOTHING` followed by a new lookup), so concurrent requests share a single owner and a rejected wallet leaves none behind. Deactivating a wallet locks it (`FOR UPDATE`) in a database transaction, so a concurrent balance change is not overwritten.
+- **Other input rules**: the text fields of an external account are trimmed and the currency of a bank account must be 3 upper-case letters (repeated accounts are still allowed); an asset price cannot be recorded more than 5 minutes in the future (`400`).
 - **Accounting, asset, price and external account entities** modeled in the domain and mapped in the database.
 - **Generic repository** with filters by example, joins and transactions (`WithDB`).
 - **Atlas migrations** generated from the GORM models and in sync with them.
 - **Database constraints**: `CHECK` for positive amounts (`transactions.amount`, `ledger_entries.amount`), non-negative balances (`wallets`) and valid direction (`ledger_entries.direction`), in addition to `UNIQUE (ledger_transaction_id, sequence)`.
 - **Observability**: structured log of each request and response (parameters, body, IP, `requestId`, status, duration) and logs with context per handler.
+- **API documentation (Swagger)**: OpenAPI 3.1 specification built at startup from the documentation of each route (`RouteDocs`) and from the types and tags of the code, with [openapi-go](https://github.com/swaggest/openapi-go), and exposed without authentication: the Swagger UI in `/docs` and the specification in `/docs.json`. It is only exposed when `APP_ENV` is exactly `dev`: a missing or different value disables it.
 - **Configuration by environment variables**, Docker Compose (PostgreSQL and Redis) and Makefile.
 - **Unit tests** of the wallet balance operations (including errors), of the effect and reversal of each transaction type, of the preservation of the balances when the balance is insufficient and of the validation of the input and the wallets of each type.
 
-## 6. Planned concepts (not implemented)
+## 6. Concepts: implemented and planned
+
+Sections 6.1 (double-entry bookkeeping) and 6.2 (accounting reversals) describe rules that are **already implemented** (see section 5); the other sections are planned.
 
 ### 6.1 Double-entry bookkeeping
 
@@ -367,7 +399,7 @@ That is why a deposit is a **credit** to the owner's balance, just like the "acc
 
 Rules: balance, atomicity, immutability, reversal (instead of editing), separation by asset and traceability (every entry belongs to an identifiable transaction).
 
-Planned posting for each operation:
+Conceptual posting of each operation (the implemented posting, with the three steps of a transfer, is in [Posting of the operations](./chart-of-accounts.md#posting-of-the-operations)):
 
 | Operation | Debit | Credit |
 |---|---|---|
@@ -383,7 +415,7 @@ The real counterpart of a yield depends on its economic origin. It can be an obl
 
 ### 6.2 Accounting reversals
 
-- Only posted transactions can be reversed, and **only once**.
+- Only posted transactions can be reversed, and **only once**. Implemented: a transaction without a posted `LedgerTransaction` is rejected with `400`.
 - The reversal creates a new `Transaction` (`REVERSAL`) and a new `LedgerTransaction`, with the entries inverted. Both are linked by `ReversalOriginID`. The original remains intact.
 - Fields that may be added: `ReversedBy` and `ReversalReason`.
 - **Reversal is not cancellation.** A pending transaction is cancelled by releasing the reserved amount (status `CANCELLED`). A posted transaction needs a reversal.
@@ -407,7 +439,7 @@ The plan is to start with transaction creation.
 
 ### 6.5 Reconciliation and balance reconstruction
 
-- **Balance**: validate Σ debits − Σ credits = 0 per asset in each posting.
+- **Balance**: validate Σ debits − Σ credits = 0 per asset in each posting (already validated by `validateLedgerEntries` before persisting).
 - **Reconciliation** (`ReconciliationService`): compare the materialized balances (free, reserved, on hold) with the balances calculated by the ledger, generate divergence reports and **not** correct anything automatically.
 - **Reconstruction** (`BalanceReconstructionService`): recalculate the balance of an account or wallet from the entries, ordered and interpreted by the normal balance, including at a past date.
 - **Snapshots** (`BalanceSnapshot`: `LedgerAccountID`, asset, debit and credit balances, `LastEntrySequence`) to speed up reconstructions. Snapshots and materialized balances are **projections** and never replace the entries.
@@ -483,7 +515,7 @@ How to protect the data:
 Impact on the Ledger:
 
 - The document validation (`validateOwner`) and the use of `UniqueIdentifier` in the owner lookup move elsewhere or start using the opaque reference.
-- The request body is written to the logs (`requestLogger`), including the document sent on wallet creation. It must be masked, otherwise the logs keep exposing the data.
+- The request logs already mask the sensitive fields (`uniqueIdentifier`, `accountNumber`, `iban`, `bic`, `routingCode`, `branchCode`, `cryptoAddress`, `cryptoMemo`...) at any depth of the body and in the query parameters, omit bodies that are not JSON or are too large, and the GORM logger parameterizes the queries, so the data stays out of the logs. The masked field names will change when the data moves to the separate application.
 - The owners, accounts and keys already registered must be migrated, and the plain text columns removed.
 
 To be defined: the name of the application, whether Payments reads the data directly from it or through the Ledger, how the secrets are stored and rotated, and how to delete an owner's data (LGPD/GDPR) without losing the financial history.
@@ -500,13 +532,14 @@ TigerBeetle, Formance, Modern Treasury (ledger), PostgreSQL (isolation and locki
 
 ## 7. Divergences between the code and the planned model
 
-- Transactions **change the balances directly** and do not generate `LedgerTransaction` or `LedgerEntry`.
-- `DEPOSIT` and `WITHDRAWAL` change only the internal wallet. The external counterpart (bank or ledger account, such as the platform reserves) is not recorded yet.
-- `REVERSAL` undoes the effect on the balances, but does not generate inverted ledger entries yet.
-- `CHECKING_EXTERNAL` and `CRYPTO_EXTERNAL` wallets cannot be created through the API, because it does not receive `AccountID`.
+- Transactions created **before** the ledger posting existed have no `LedgerTransaction` or `LedgerEntry` (they were not backfilled) and, therefore, cannot be reversed (`400`).
+- `PURCHASE` and `SALE` with a single wallet post only one half of the conversion between assets (through `3101`), since a transaction has a single asset. The system does not link the two halves.
+- `WITHDRAWAL` and `FEE` without a destination wallet of an `UNBACKED` asset (such as `POINTS`) have no counterpart ledger account and are rejected (`400`, recorded as `FAILED`).
+- `CHECKING_EXTERNAL` and `CRYPTO_EXTERNAL` wallets can be created, but are not used in payments and transfers to outside the platform yet, and the payment keys (`AccountIdentifier`) cannot be registered through the API.
 - The `ASSET:OWNER:TYPE` uniqueness among the active wallets is not guaranteed yet: the same owner can have two `ACTIVE` wallets of the same asset and type.
-- The validations of external account, price, ledger account and entries exist, but are not called yet. The asset, price and chart of accounts seeds write directly to the database, without going through them.
+- The ledger entries are not immutable in the database yet (`UPDATE` and `DELETE` are not blocked) and the wallet balances are not reconciled with the entries automatically. The seeds still write directly to the database, without going through the validations.
 - Owners registered before the validation may have invalid documents or `COUNTRY_UNKNOWN`, and are still found by the lookup.
+- The API has no authentication or authorization yet and must only be exposed on a private network (see section 6.10).
 
 ## 8. Checklist of features and concepts
 
@@ -522,13 +555,14 @@ TigerBeetle, Formance, Modern Treasury (ledger), PostgreSQL (isolation and locki
 - [x] Price entity modeled (`AssetPrice`)
 - [x] External account and payment key entities modeled (`Account`, `AccountIdentifier`)
 - [x] Seed of supported assets
+- [x] Validate the `int64` limit: decimal places per asset, total balance of the wallet and amount of the request
 - [x] Initial chart of accounts registered (`LedgerAccount` seed, see [`chart-of-accounts.md`](./chart-of-accounts.md))
-- [x] Validate the compatibility between `NormalBalanceDirection` and `LedgerAccount.Type` (`validateLedgerAccount`, to be called when registering ledger accounts)
+- [x] Validate the compatibility between `NormalBalanceDirection` and `LedgerAccount.Type` (`validateLedgerAccount`, called when the ledger accounts of a new asset are created)
 - [x] Validate the owner on creation: `OwnerType` (`INDIVIDUAL` | `COMPANY`), supported `CountryCode` (`BR`, `US` or `EU`) and non-empty document
 - [x] Validate the document format according to the owner's country and type (check digits of CPF/CNPJ, numeric or alphanumeric, and SSN/EIN format)
-- [x] Validate the external account fields according to the `Kind` (`validateAccount`, to be called in the external accounts CRUD)
-- [x] Validate that the `Price` of an asset price is positive (`validateAssetPrice`, to be called when registering prices)
-- [x] Validate that the asset of a `LedgerEntry` is the same as that of its `LedgerAccount` (`validateLedgerEntries`, to be called when generating the entries)
+- [x] Validate the external account fields according to the `Kind` (`validateAccount`, called by `POST /account`)
+- [x] Validate that the `Price` of an asset price is positive (`validateAssetPrice`, called by `POST /asset-price`)
+- [x] Validate that the asset of a `LedgerEntry` is the same as that of its `LedgerAccount` (`validateLedgerEntries`, called when posting each transaction)
 - [x] Accept entries only in `ACTIVE` ledger accounts (`validateLedgerEntries`)
 - [x] Validate that the `Sequence` of the entries of a `LedgerTransaction` starts at 1 and has no gaps (`validateLedgerEntries`)
 - [x] External account rule per `WalletType` (required, optional or forbidden)
@@ -558,10 +592,12 @@ TigerBeetle, Formance, Modern Treasury (ledger), PostgreSQL (isolation and locki
 - [x] Query a wallet with asset, owner and external account
 - [x] Deactivate a wallet preserving the history
 - [x] New wallets with zero balances
-- [ ] Link an external account (`Account`) through the API, enabling `CHECKING_EXTERNAL` and `CRYPTO_EXTERNAL`
-- [ ] Validate that the external account of a wallet belongs to the same owner
-- [ ] CRUD of external accounts and payment keys
-- [ ] Asset and price endpoints
+- [x] Link an external account (`Account`) through the API, enabling `CHECKING_EXTERNAL` and `CRYPTO_EXTERNAL`
+- [x] Validate that the external account of a wallet belongs to the same owner and has the kind of the wallet type
+- [ ] Query, update and delete of external accounts, and CRUD of payment keys (only the creation of accounts exists)
+- [x] Asset and price creation endpoints
+- [x] Create owners, assets (with their ledger accounts), asset prices and external accounts through the API, with `409` for duplicated owners and assets
+- [x] Reject the creation of wallets of `INACTIVE` assets
 
 ### Transactions
 
@@ -577,17 +613,18 @@ TigerBeetle, Formance, Modern Treasury (ledger), PostgreSQL (isolation and locki
 - [x] Transactions with an optional wallet (`YIELD`, `SALE`, `FEE`, `PURCHASE`) and between wallets of different types
 - [x] Reversal of completed transactions, linked to the original and without double reversal
 - [x] `400`/`404`/`422` responses according to the type of transaction error
-- [ ] Record the external counterpart of deposits and withdrawals (external or ledger account)
+- [x] Reject `INACTIVE` assets and balance overflows in transactions
+- [x] Record the external counterpart of deposits and withdrawals in the ledger (platform reserves `1001`)
 - [ ] Cancellation of pending transactions (`CANCELLED`)
 
 ### Accounting core (Milestone 1)
 
-- [ ] Generate `LedgerTransaction` and `LedgerEntry` for each transaction
-- [ ] Validate the balance debit = credit per asset
+- [x] Generate `LedgerTransaction` and `LedgerEntry` for each transaction
+- [x] Validate the balance debit = credit per asset
 - [ ] Immutable entries (block `UPDATE`/`DELETE` after `POSTED`)
-- [ ] Reference to the affected wallet in `LedgerEntry`
+- [x] Reference to the affected wallet in `LedgerEntry`
 - [x] Ledger accounts per balance state (available, reserved, on hold: `2001`, `2002` and `2003` in the chart of accounts seed)
-- [ ] Accounting reversals linked to the original, without double reversal
+- [x] Accounting reversals linked to the original, without double reversal
 - [ ] Request idempotency (`IdempotencyKey`)
 - [x] Pessimistic locking (`SELECT ... FOR UPDATE`) in a deterministic order
 - [ ] Optimistic locking with `Wallet.Version`
@@ -599,7 +636,7 @@ TigerBeetle, Formance, Modern Treasury (ledger), PostgreSQL (isolation and locki
 
 - [x] `YIELD` transaction type
 - [x] Price modeling (`AssetPrice`)
-- [ ] Posting of yields (expense/obligation × user liability)
+- [x] Posting of yields (expense `5001`/`5002` × user liability `2001`; the obligation counterpart is not modeled)
 - [ ] Calculation of the market value of the wallets from the prices
 
 ### Audit and observability
@@ -626,9 +663,16 @@ TigerBeetle, Formance, Modern Treasury (ledger), PostgreSQL (isolation and locki
 - [x] Docker Compose (PostgreSQL and Redis)
 - [x] Makefile (run, build, test, migrations)
 - [x] Health check
-- [ ] API documentation (OpenAPI/Swagger) only in development mode
+- [x] Composition root (`packages/container`) shared by the API and the future queue consumers
+- [x] Request body limit (1 MiB), server timeouts and generic `500` responses, with the real errors only in the logs
+- [x] API documentation (OpenAPI/Swagger) only in development mode
 - [ ] Use of Redis (cache)
 - [ ] Lint (`go vet`, `golangci-lint`) and CI
+
+### Diagrams
+
+- [ ] Draw the main flows in [Mermaid](https://mermaid.js.org/intro/) (e.g. transaction creation with the ledger posting, reversal, wallet creation with its owner and the integration with Payments), inside the Markdown documents so GitHub renders them
+- [ ] Draw the database in [DBDiagram](https://dbdiagram.io/home) (DBML), with the tables, columns, indexes and relationships, kept in sync with the migrations
 
 ### Integration with Payments
 
@@ -649,7 +693,7 @@ TigerBeetle, Formance, Modern Treasury (ledger), PostgreSQL (isolation and locki
 - [ ] Deterministic HMAC of the document for lookup and uniqueness
 - [ ] Keep the secrets outside the database, with versioning and rotation
 - [ ] Replace the personal and banking data of the Ledger with opaque references and migrate the existing records
-- [ ] Mask personal and banking data in the request logs
+- [x] Mask personal and banking data in the request logs (and parameterize the database logs)
 - [ ] Audit of the data reads
 
 ### Identity and security (phase 4)
