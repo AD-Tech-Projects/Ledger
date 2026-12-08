@@ -17,24 +17,23 @@ const (
 // sensitiveLogKeys are the lower-case names of the fields (of JSON bodies and of query parameters) whose values are
 // personal, banking or secret data and must never be logged
 var sensitiveLogKeys = map[string]bool{
-	"uniqueidentifier": true,
-	"document":         true,
-	"accountnumber":    true,
-	"iban":             true,
-	"bic":              true,
-	"routingcode":      true,
-	"branchcode":       true,
-	"cryptoaddress":    true,
-	"cryptomemo":       true,
-	"password":         true,
-	"secret":           true,
-	"token":            true,
-	"authorization":    true,
-	"apikey":           true,
+	"accountnumber": true,
+	"iban":          true,
+	"bic":           true,
+	"routingcode":   true,
+	"branchcode":    true,
+	"cryptoaddress": true,
+	"cryptomemo":    true,
+	"password":      true,
+	"secret":        true,
+	"token":         true,
+	"authorization": true,
+	"apikey":        true,
 }
 
 func isSensitiveLogKey(key string) bool {
-	return sensitiveLogKeys[strings.ToLower(key)]
+	simplifyKey := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(key), "_", ""))
+	return sensitiveLogKeys[simplifyKey]
 }
 
 // sanitizeBodyForLog returns the request body in a form that is safe to log: JSON bodies with the sensitive fields masked at
