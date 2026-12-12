@@ -48,7 +48,7 @@ func NewRouter(routeHandlers *hdlrs.Handlers, log logger.ContextLogger, isSwagge
 
 	routes := newDocumentedRoutes(router)
 
-	routes.handle(GET, "/health", healthCheckHandler, healthCheckDocs)
+	routes.handle(GET, "/health", healthCheckHandler, HealthCheckDocs)
 
 	routes.handle(POST, "/owner", routeHandlers.Owner.Create, hdlrs.CreateOwnerDocs)
 
@@ -77,7 +77,7 @@ func NewRouter(routeHandlers *hdlrs.Handlers, log logger.ContextLogger, isSwagge
 	return router
 }
 
-var healthCheckDocs = hdlrs.RouteDocs{
+var HealthCheckDocs = hdlrs.RouteDocs{
 	Tag:     "Health",
 	Summary: "Health check",
 	Success: hdlrs.ResponseDocs{Status: http.StatusOK, Description: "OK", Body: ""},
