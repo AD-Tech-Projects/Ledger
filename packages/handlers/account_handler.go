@@ -54,7 +54,7 @@ func (h *AccountHandler) Create(c *gin.Context) {
 
 	body, ok := decodeRequestBody[createAccountRequestBody](c)
 	if !ok {
-		log.Warn("external account creation rejected: invalid request body")
+		log.Error("external account creation rejected: invalid request body")
 		return
 	}
 

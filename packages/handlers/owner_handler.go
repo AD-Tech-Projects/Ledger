@@ -44,7 +44,7 @@ func (h *OwnerHandler) Create(c *gin.Context) {
 
 	body, ok := decodeRequestBody[createOwnerRequestBody](c)
 	if !ok {
-		log.Warn("owner creation rejected: invalid request body")
+		log.Error("owner creation rejected: invalid request body")
 		return
 	}
 

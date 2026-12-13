@@ -46,7 +46,7 @@ func (h *AssetHandler) Create(c *gin.Context) {
 
 	body, ok := decodeRequestBody[createAssetRequestBody](c)
 	if !ok {
-		log.Warn("asset creation rejected: invalid request body")
+		log.Error("asset creation rejected: invalid request body")
 		return
 	}
 

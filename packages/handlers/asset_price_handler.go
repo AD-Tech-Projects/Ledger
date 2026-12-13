@@ -46,7 +46,7 @@ func (h *AssetPriceHandler) Create(c *gin.Context) {
 
 	body, ok := decodeRequestBody[createAssetPriceRequestBody](c)
 	if !ok {
-		log.Warn("asset price creation rejected: invalid request body")
+		log.Error("asset price creation rejected: invalid request body")
 		return
 	}
 

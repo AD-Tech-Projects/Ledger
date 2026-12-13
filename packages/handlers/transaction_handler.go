@@ -52,7 +52,7 @@ func (h *TransactionHandler) Create(c *gin.Context) {
 
 	transactionPayload, ok := decodeRequestBody[createTransactionRequestBody](c)
 	if !ok {
-		log.Warn("transaction creation rejected: invalid request body")
+		log.Error("transaction creation rejected: invalid request body")
 		return
 	}
 

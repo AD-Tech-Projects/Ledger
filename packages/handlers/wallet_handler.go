@@ -56,7 +56,7 @@ func (h *WalletHandler) Create(c *gin.Context) {
 
 	body, ok := decodeRequestBody[createWalletRequestBody](c)
 	if !ok {
-		log.Warn("wallet creation rejected: invalid request body")
+		log.Error("wallet creation rejected: invalid request body")
 		return
 	}
 
