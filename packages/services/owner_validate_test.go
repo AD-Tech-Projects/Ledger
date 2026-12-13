@@ -41,6 +41,107 @@ func TestValidateOwnerCases(t *testing.T) {
 	}
 }
 
+func TestResolveOwnerUniqueIdentifierCases(t *testing.T) {
+	tests := []struct {
+		name        string
+		countryCode domain.CountryCode
+		ownerType   domain.OwnerType
+		value       string
+		want        string
+	}{
+		{"formatted CPF", domain.COUNTRY_BR, domain.OWNER_INDIVIDUAL, "529.982.247-25", "BR:INDIVIDUAL:52998224725"},
+		{"CPF without punctuation", domain.COUNTRY_BR, domain.OWNER_INDIVIDUAL, "52998224725", "BR:INDIVIDUAL:52998224725"},
+		{"formatted CNPJ", domain.COUNTRY_BR, domain.OWNER_COMPANY, "11.222.333/0001-81", "BR:COMPANY:11222333000181"},
+		{"lowercase alphanumeric CNPJ", domain.COUNTRY_BR, domain.OWNER_COMPANY, "12.abc.345/01de-35", "BR:COMPANY:12ABC34501DE35"},
+		{"document with spaces around", domain.COUNTRY_US, domain.OWNER_INDIVIDUAL, "  123-45-6789\n", "US:INDIVIDUAL:123456789"},
+		{"european document in lowercase", domain.COUNTRY_EU, domain.OWNER_COMPANY, "de123456789", "EU:COMPANY:DE123456789"},
+		{"prebuilt identifier", domain.COUNTRY_BR, domain.OWNER_INDIVIDUAL, "BR:INDIVIDUAL:52998224725", "BR:INDIVIDUAL:52998224725"},
+		{"prebuilt identifier with a formatted document", domain.COUNTRY_BR, domain.OWNER_INDIVIDUAL, "BR:INDIVIDUAL:529.982.247-25", "BR:INDIVIDUAL:52998224725"},
+		{"prebuilt identifier in lowercase", domain.COUNTRY_US, domain.OWNER_COMPANY, "us:company:12-3456789", "US:COMPANY:123456789"},
+		{"prebuilt identifier in mixed case", domain.COUNTRY_EU, domain.OWNER_INDIVIDUAL, "Eu:Individual:x1234567l", "EU:INDIVIDUAL:X1234567L"},
+		{"resolving a resolved identifier is stable", domain.COUNTRY_BR, domain.OWNER_COMPANY, "BR:COMPANY:12ABC34501DE35", "BR:COMPANY:12ABC34501DE35"},
+		{"legacy owner without country", domain.COUNTRY_UNKNOWN, domain.OWNER_INDIVIDUAL, "123.456.789-09", ":INDIVIDUAL:12345678909"},
+		{"legacy prebuilt identifier without country", domain.COUNTRY_UNKNOWN, domain.OWNER_COMPANY, ":COMPANY:11.222.333/0001-81", ":COMPANY:11222333000181"},
+		{"document with a non ASCII letter keeps it upper-cased", domain.COUNTRY_EU, domain.OWNER_INDIVIDUAL, "çx1", "EU:INDIVIDUAL:ÇX1"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := resolveOwnerUniqueIdentifier(test.countryCode, test.ownerType, test.value)
+
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != test.want {
+				t.Fatalf("resolveOwnerUniqueIdentifier(%q, %q, %q) = %q, want %q", test.countryCode, test.ownerType, test.value, got, test.want)
+			}
+		})
+	}
+}
+
+func TestBuildOwnerUniqueIdentifierCases(t *testing.T) {
+	tests := []struct {
+		name        string
+		countryCode domain.CountryCode
+		ownerType   domain.OwnerType
+		document    string
+		want        string
+	}{
+		{"formatted document", domain.COUNTRY_BR, domain.OWNER_INDIVIDUAL, "529.982.247-25", "BR:INDIVIDUAL:52998224725"},
+		{"lowercase parts", "br", "individual", "abc", "BR:INDIVIDUAL:ABC"},
+		{"empty document", domain.COUNTRY_US, domain.OWNER_COMPANY, "", "US:COMPANY:"},
+		{"document with only punctuation", domain.COUNTRY_US, domain.OWNER_COMPANY, "-./ ", "US:COMPANY:"},
+		{"unknown country", domain.COUNTRY_UNKNOWN, domain.OWNER_INDIVIDUAL, "123", ":INDIVIDUAL:123"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := buildOwnerUniqueIdentifier(test.countryCode, test.ownerType, test.document); got != test.want {
+				t.Fatalf("buildOwnerUniqueIdentifier = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestPrepareOwnerCases(t *testing.T) {
+	tests := []struct {
+		name  string
+		owner domain.Owner
+		want  domain.Owner
+	}{
+		{"formatted CPF", domain.Owner{Type: domain.OWNER_INDIVIDUAL, CountryCode: domain.COUNTRY_BR, UniqueIdentifier: "529.982.247-25"},
+			domain.Owner{Type: domain.OWNER_INDIVIDUAL, CountryCode: domain.COUNTRY_BR, UniqueIdentifier: "BR:INDIVIDUAL:52998224725"}},
+		{"prebuilt identifier", domain.Owner{Type: domain.OWNER_COMPANY, CountryCode: domain.COUNTRY_BR, UniqueIdentifier: "br:company:11.222.333/0001-81"},
+			domain.Owner{Type: domain.OWNER_COMPANY, CountryCode: domain.COUNTRY_BR, UniqueIdentifier: "BR:COMPANY:11222333000181"}},
+		{"american company with its ID", domain.Owner{ID: "owner-id", Type: domain.OWNER_COMPANY, CountryCode: domain.COUNTRY_US, UniqueIdentifier: "12-3456789"},
+			domain.Owner{ID: "owner-id", Type: domain.OWNER_COMPANY, CountryCode: domain.COUNTRY_US, UniqueIdentifier: "US:COMPANY:123456789"}},
+		{"european individual", domain.Owner{Type: domain.OWNER_INDIVIDUAL, CountryCode: domain.COUNTRY_EU, UniqueIdentifier: "x 1234567 l"},
+			domain.Owner{Type: domain.OWNER_INDIVIDUAL, CountryCode: domain.COUNTRY_EU, UniqueIdentifier: "EU:INDIVIDUAL:X1234567L"}},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			owner := test.owner
+			original := owner
+
+			prepared, err := prepareOwner(&owner)
+
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if prepared == &owner {
+				t.Fatal("prepareOwner must return a copy")
+			}
+			if *prepared != test.want {
+				t.Fatalf("prepared owner = %+v, want %+v", *prepared, test.want)
+			}
+			if owner != original {
+				t.Fatalf("the received owner changed: got %+v, want %+v", owner, original)
+			}
+		})
+	}
+}
+
 // # Failures
 func TestValidateOwnerRejectsInvalidOwners(t *testing.T) {
 	tests := []struct {
@@ -104,6 +205,121 @@ func TestValidateOwnerRejectsInvalidOwners(t *testing.T) {
 				assertOwnerIdentifierUnchanged(t, test.owner, identifier)
 			}
 		})
+	}
+}
+
+func TestResolveOwnerUniqueIdentifierRejectsInvalidInput(t *testing.T) {
+	tests := []struct {
+		name        string
+		countryCode domain.CountryCode
+		ownerType   domain.OwnerType
+		value       string
+	}{
+		{"unsupported country", "XX", domain.OWNER_INDIVIDUAL, "52998224725"},
+		{"lowercase country", "br", domain.OWNER_INDIVIDUAL, "52998224725"},
+		{"empty owner type", domain.COUNTRY_BR, "", "52998224725"},
+		{"invalid owner type", domain.COUNTRY_BR, "FOO", "52998224725"},
+		{"lowercase owner type", domain.COUNTRY_BR, "individual", "52998224725"},
+		{"empty document", domain.COUNTRY_BR, domain.OWNER_INDIVIDUAL, ""},
+		{"blank document", domain.COUNTRY_BR, domain.OWNER_INDIVIDUAL, " \t\n"},
+		{"document with only punctuation", domain.COUNTRY_US, domain.OWNER_COMPANY, "..-/"},
+		{"prebuilt identifier without document", domain.COUNTRY_BR, domain.OWNER_INDIVIDUAL, "BR:INDIVIDUAL:"},
+		{"prebuilt identifier with a blank document", domain.COUNTRY_BR, domain.OWNER_INDIVIDUAL, "BR:INDIVIDUAL: - "},
+		{"prebuilt identifier of another country", domain.COUNTRY_BR, domain.OWNER_INDIVIDUAL, "US:INDIVIDUAL:52998224725"},
+		{"prebuilt identifier of another owner type", domain.COUNTRY_BR, domain.OWNER_INDIVIDUAL, "BR:COMPANY:52998224725"},
+		{"prebuilt identifier of another country and type", domain.COUNTRY_US, domain.OWNER_COMPANY, "BR:INDIVIDUAL:52998224725"},
+		{"prebuilt identifier without country for a known country", domain.COUNTRY_BR, domain.OWNER_INDIVIDUAL, ":INDIVIDUAL:52998224725"},
+		{"prebuilt identifier with a country for the unknown country", domain.COUNTRY_UNKNOWN, domain.OWNER_INDIVIDUAL, "BR:INDIVIDUAL:52998224725"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := resolveOwnerUniqueIdentifier(test.countryCode, test.ownerType, test.value)
+
+			var validationErr *ownerValidationError
+			if !errors.As(err, &validationErr) || !errors.Is(err, ErrInvalidOwner) {
+				t.Fatalf("expected owner validation error, got %v", err)
+			}
+			if got != "" {
+				t.Fatalf("identifier = %q, want empty after a failure", got)
+			}
+		})
+	}
+}
+
+func TestPrepareOwnerRejectsInvalidOwners(t *testing.T) {
+	tests := []struct {
+		name  string
+		owner domain.Owner
+	}{
+		{"unknown country", domain.Owner{Type: domain.OWNER_INDIVIDUAL, CountryCode: domain.COUNTRY_UNKNOWN, UniqueIdentifier: "52998224725"}},
+		{"unsupported country", domain.Owner{Type: domain.OWNER_INDIVIDUAL, CountryCode: "XX", UniqueIdentifier: "52998224725"}},
+		{"invalid type", domain.Owner{Type: "FOO", CountryCode: domain.COUNTRY_BR, UniqueIdentifier: "52998224725"}},
+		{"empty identifier", domain.Owner{Type: domain.OWNER_INDIVIDUAL, CountryCode: domain.COUNTRY_BR}},
+		{"CPF with a wrong check digit", domain.Owner{Type: domain.OWNER_INDIVIDUAL, CountryCode: domain.COUNTRY_BR, UniqueIdentifier: "529.982.247-26"}},
+		{"CPF given for a company", domain.Owner{Type: domain.OWNER_COMPANY, CountryCode: domain.COUNTRY_BR, UniqueIdentifier: "529.982.247-25"}},
+		{"EIN of zeros for a company", domain.Owner{Type: domain.OWNER_COMPANY, CountryCode: domain.COUNTRY_US, UniqueIdentifier: "00-0000000"}},
+		{"prebuilt identifier of another country", domain.Owner{Type: domain.OWNER_INDIVIDUAL, CountryCode: domain.COUNTRY_BR, UniqueIdentifier: "US:INDIVIDUAL:123456789"}},
+		{"prebuilt identifier with only two parts", domain.Owner{Type: domain.OWNER_INDIVIDUAL, CountryCode: domain.COUNTRY_BR, UniqueIdentifier: "BR:INDIVIDUAL"}},
+		{"prebuilt identifier with four parts", domain.Owner{Type: domain.OWNER_INDIVIDUAL, CountryCode: domain.COUNTRY_BR, UniqueIdentifier: "BR:INDIVIDUAL:529:98224725"}},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			owner := test.owner
+			original := owner
+
+			prepared, err := prepareOwner(&owner)
+
+			var validationErr *ownerValidationError
+			if !errors.As(err, &validationErr) || !errors.Is(err, ErrInvalidOwner) {
+				t.Fatalf("expected owner validation error, got %v", err)
+			}
+			if prepared != nil {
+				t.Fatalf("prepared owner = %+v, want nil after a failure", *prepared)
+			}
+			if owner != original {
+				t.Fatalf("the received owner changed: got %+v, want %+v", owner, original)
+			}
+		})
+	}
+}
+
+func TestValidateOwnerRejectsIdentifiersThatAreNotInTheCanonicalForm(t *testing.T) {
+	tests := []struct {
+		name       string
+		identifier string
+	}{
+		{"lowercase country", "br:INDIVIDUAL:52998224725"},
+		{"lowercase type", "BR:individual:52998224725"},
+		{"formatted document", "BR:INDIVIDUAL:529.982.247-25"},
+		{"extra part", "BR:INDIVIDUAL:52998224725:1"},
+		{"only the document", "52998224725"},
+		{"empty identifier", ""},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			owner := &domain.Owner{Type: domain.OWNER_INDIVIDUAL, CountryCode: domain.COUNTRY_BR, UniqueIdentifier: test.identifier}
+
+			err := validateOwner(owner)
+
+			if !errors.Is(err, ErrInvalidOwner) {
+				t.Fatalf("expected ErrInvalidOwner, got %v", err)
+			}
+			assertOwnerIdentifierUnchanged(t, owner, test.identifier)
+		})
+	}
+}
+
+func TestOwnerValidationErrorMessageAndSentinel(t *testing.T) {
+	err := &ownerValidationError{message: "reason"}
+
+	if got := err.Error(); got != "OwnerValidationError:reason" {
+		t.Fatalf("Error() = %q, want %q", got, "OwnerValidationError:reason")
+	}
+	if !errors.Is(err, ErrInvalidOwner) || err.Unwrap() != ErrInvalidOwner {
+		t.Fatalf("expected the error to wrap ErrInvalidOwner, got %v", err.Unwrap())
 	}
 }
 

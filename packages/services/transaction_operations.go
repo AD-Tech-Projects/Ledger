@@ -116,6 +116,7 @@ func getReversalWalletIDs(origin *domain.Transaction) (sourceWalletID *string, d
 	return sourceWalletID, destinationWalletID
 }
 
+// applyTransaction applies the effect of a transaction to the involved wallets (in memory, not persisted yet)
 func applyTransaction(transaction *domain.Transaction) error {
 	if transaction == nil {
 		return &transactionValidationError{message: "transaction is required"}

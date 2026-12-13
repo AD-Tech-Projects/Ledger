@@ -2,6 +2,7 @@ package services
 
 import (
 	"errors"
+	"math"
 	"testing"
 
 	"github.com/AD-Tech-Projects/Ledger/packages/domain"
@@ -285,4 +286,560 @@ func TestValidateTransactionRejectsYieldOfNonYieldingWallet(t *testing.T) {
 			assertBalances(t, "destination", destination, &balances{free: 100})
 		})
 	}
+}
+
+// # Main Flux
+func TestValidateCreateTransactionInputCanonicalizesIdentifiers(t *testing.T) {
+	const (
+		canonicalSource      = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+		canonicalDestination = "dddddddd-eeee-ffff-aaaa-bbbbbbbbbbbb"
+		canonicalOrigin      = "abcdefab-cdef-abcd-efab-cdefabcdefab"
+	)
+
+	tests := []struct {
+		name            string
+		transactionType domain.TransactionType
+		source          string
+		destination     string
+		origin          string
+	}{
+		{"already canonical", domain.TRANSACTION_TRANSFER, canonicalSource, canonicalDestination, ""},
+		{"upper-case", domain.TRANSACTION_TRANSFER, "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE", "DDDDDDDD-EEEE-FFFF-AAAA-BBBBBBBBBBBB", ""},
+		{"mixed case", domain.TRANSACTION_TRANSFER, "AaAaAaAa-bBbB-CcCc-DdDd-eEeEeEeEeEeE", canonicalDestination, ""},
+		{"braces", domain.TRANSACTION_TRANSFER, "{aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee}", "{DDDDDDDD-EEEE-FFFF-AAAA-BBBBBBBBBBBB}", ""},
+		{"urn prefix", domain.TRANSACTION_TRANSFER, "urn:uuid:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "urn:uuid:DDDDDDDD-EEEE-FFFF-AAAA-BBBBBBBBBBBB", ""},
+		{"without hyphens", domain.TRANSACTION_TRANSFER, "aaaaaaaabbbbccccddddeeeeeeeeeeee", "DDDDDDDDEEEEFFFFAAAABBBBBBBBBBBB", ""},
+		{"surrounded by spaces", domain.TRANSACTION_TRANSFER, "  AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE\n", "\tdddddddd-eeee-ffff-aaaa-bbbbbbbbbbbb ", ""},
+		{"only the destination of a deposit", domain.TRANSACTION_DEPOSIT, "", "{DDDDDDDD-EEEE-FFFF-AAAA-BBBBBBBBBBBB}", ""},
+		{"only the source of a withdrawal", domain.TRANSACTION_WITHDRAWAL, "AAAAAAAABBBBCCCCDDDDEEEEEEEEEEEE", "", ""},
+		{"reversal origin in upper-case", domain.TRANSACTION_REVERSAL, "", "", "ABCDEFAB-CDEF-ABCD-EFAB-CDEFABCDEFAB"},
+		{"reversal origin with urn prefix", domain.TRANSACTION_REVERSAL, "", "", "urn:uuid:abcdefab-cdef-abcd-efab-cdefabcdefab"},
+		{"reversal origin without hyphens", domain.TRANSACTION_REVERSAL, "", "", "ABCDEFABCDEFABCDEFABCDEFABCDEFAB"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			source, destination, origin := test.source, test.destination, test.origin
+			input := CreateTransactionInput{Type: test.transactionType, Amount: 50}
+			wantSource, wantDestination, wantOrigin := "", "", ""
+			if test.source != "" {
+				input.SourceWalletID, wantSource = &source, canonicalSource
+			}
+			if test.destination != "" {
+				input.DestinationWalletID, wantDestination = &destination, canonicalDestination
+			}
+			if test.origin != "" {
+				input.ReversalOriginID, wantOrigin = &origin, canonicalOrigin
+			}
+
+			if err := validateCreateTransactionInput(&input); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			assertOptionalString(t, "source wallet id", input.SourceWalletID, wantSource)
+			assertOptionalString(t, "destination wallet id", input.DestinationWalletID, wantDestination)
+			assertOptionalString(t, "reversal origin id", input.ReversalOriginID, wantOrigin)
+			if source != test.source || destination != test.destination || origin != test.origin {
+				t.Fatalf("the strings of the caller changed: %q %q %q", source, destination, origin)
+			}
+		})
+	}
+}
+
+func TestValidateCreateTransactionInputAmountBoundaries(t *testing.T) {
+	tests := []struct {
+		name            string
+		transactionType domain.TransactionType
+		amount          int64
+		wantValid       bool
+	}{
+		{"smallest positive amount", domain.TRANSACTION_TRANSFER, 1, true},
+		{"largest amount", domain.TRANSACTION_TRANSFER, math.MaxInt64, true},
+		{"zero amount", domain.TRANSACTION_TRANSFER, 0, false},
+		{"smallest amount", domain.TRANSACTION_TRANSFER, math.MinInt64, false},
+		{"reversal of the whole original amount", domain.TRANSACTION_REVERSAL, 0, true},
+		{"reversal with the largest amount", domain.TRANSACTION_REVERSAL, math.MaxInt64, true},
+		{"reversal with the smallest amount", domain.TRANSACTION_REVERSAL, math.MinInt64, false},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			input := testInput(test.transactionType, test.amount, true, true)
+			if test.transactionType == domain.TRANSACTION_REVERSAL {
+				originID := testOriginID
+				input = CreateTransactionInput{Type: test.transactionType, Amount: test.amount, ReversalOriginID: &originID}
+			}
+
+			err := validateCreateTransactionInput(&input)
+
+			if test.wantValid && err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !test.wantValid && !errors.Is(err, ErrInvalidTransaction) {
+				t.Fatalf("expected invalid transaction error, got %v", err)
+			}
+			if input.Amount != test.amount {
+				t.Fatalf("amount changed to %d, want %d", input.Amount, test.amount)
+			}
+		})
+	}
+}
+
+func TestValidateCreateTransactionInputTextFieldsCases(t *testing.T) {
+	tests := []struct {
+		name            string
+		description     string
+		referenceID     string
+		wantDescription string
+		wantReference   string
+	}{
+		{"plain text", "payment of the invoice", "INV-2026-001", "payment of the invoice", "INV-2026-001"},
+		{"empty text", "", "", "", ""},
+		{"accented and non latin letters", "descrição 日本語 café", "réf-é", "descrição 日本語 café", "réf-é"},
+		{"emoji", "paid 🙂", "ref-🙂", "paid 🙂", "ref-🙂"},
+		{"line breaks around the text are trimmed", "\n  payment\t\r\n", "\tINV-1\n", "payment", "INV-1"},
+		{"spaces inside the text are kept", "a  b   c", "x  y", "a  b   c", "x  y"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			input := testInput(domain.TRANSACTION_TRANSFER, 50, true, true)
+			input.Description = test.description
+			if test.referenceID != "" {
+				input.ReferenceID = &test.referenceID
+			}
+
+			if err := validateCreateTransactionInput(&input); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			if input.Description != test.wantDescription {
+				t.Fatalf("description = %q, want %q", input.Description, test.wantDescription)
+			}
+			assertOptionalString(t, "reference id", input.ReferenceID, test.wantReference)
+		})
+	}
+}
+
+func TestValidateTransactionAssetCases(t *testing.T) {
+	tests := []struct {
+		name    string
+		asset   *domain.Asset
+		wantErr bool
+	}{
+		{"asset not loaded yet", nil, true},
+		{"active asset", &domain.Asset{Code: domain.ASSET_BRL, Status: domain.ASSET_ACTIVE}, false},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var want domain.Asset
+			if test.asset != nil {
+				want = *test.asset
+			}
+
+			err := validateActiveAsset(test.asset)
+			var validationErr *assetValidationError
+			if test.wantErr {
+				if !errors.As(err, &validationErr) || !errors.Is(err, ErrInvalidAsset) {
+					t.Fatalf("expected asset validation error, got %v", err)
+				}
+			} else if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if test.asset != nil && *test.asset != want {
+				t.Fatalf("asset changed: got %+v, want %+v", *test.asset, want)
+			}
+		})
+	}
+}
+
+func TestValidateTransactionAcceptsEveryTypeWithAnActiveAsset(t *testing.T) {
+	for _, combo := range newTestPostingCombos() {
+		t.Run(combo.name, func(t *testing.T) {
+			asset := newTestLedgerAsset(domain.ASSET_FIAT, domain.ASSET_BRL)
+			source, destination := newTestFundedWallets(asset, combo)
+			transaction := testTransaction(combo.transactionType, 50, source, destination)
+			transaction.Asset = asset
+
+			if err := validateTransaction(transaction); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			assertBalances(t, "source", source, optionalBalances(source, 1000))
+			assertBalances(t, "destination", destination, optionalBalances(destination, 1000))
+		})
+	}
+}
+
+func TestValidateTransactionAcceptsReversalOfEveryType(t *testing.T) {
+	for _, combo := range newTestPostingCombos() {
+		t.Run(combo.name, func(t *testing.T) {
+			asset := newTestLedgerAsset(domain.ASSET_FIAT, domain.ASSET_BRL)
+			source, destination := newTestFundedWallets(asset, combo)
+			origin := testTransaction(combo.transactionType, 50, source, destination)
+			origin.Status = domain.TRANSACTION_COMPLETED
+			reversal := testReversal(origin, source, destination)
+			reversal.Asset = asset
+
+			if err := validateTransaction(reversal); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			assertBalances(t, "source", source, optionalBalances(source, 1000))
+			assertBalances(t, "destination", destination, optionalBalances(destination, 1000))
+		})
+	}
+}
+
+// # Failures
+func TestValidateCreateTransactionInputRejectsInvalidIdentifiers(t *testing.T) {
+	validID := "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+	invalidIDs := []struct {
+		name string
+		id   string
+	}{
+		{"not a UUID", "not-a-uuid"},
+		{"too short", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeee"},
+		{"too long", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeeee"},
+		{"non hexadecimal digit", "gggggggg-bbbb-cccc-dddd-eeeeeeeeeeee"},
+		{"hyphens in the wrong place", "aaaaaaaab-bbb-cccc-dddd-eeeeeeeeeeee"},
+		{"unclosed braces", "{aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"},
+		{"wrong urn prefix", "urn:guid:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"},
+		{"space inside", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeee eee"},
+		{"numeric id", "12345"},
+	}
+
+	for _, invalid := range invalidIDs {
+		id := invalid.id
+		tests := []struct {
+			name  string
+			input CreateTransactionInput
+		}{
+			{"source wallet", CreateTransactionInput{Type: domain.TRANSACTION_WITHDRAWAL, Amount: 50, SourceWalletID: &id}},
+			{"destination wallet", CreateTransactionInput{Type: domain.TRANSACTION_DEPOSIT, Amount: 50, DestinationWalletID: &id}},
+			{"destination wallet of a transfer", CreateTransactionInput{Type: domain.TRANSACTION_TRANSFER, Amount: 50, SourceWalletID: &validID, DestinationWalletID: &id}},
+			{"reversal origin", CreateTransactionInput{Type: domain.TRANSACTION_REVERSAL, ReversalOriginID: &id}},
+		}
+		for _, test := range tests {
+			t.Run(invalid.name+"/"+test.name, func(t *testing.T) {
+				input := test.input
+
+				err := validateCreateTransactionInput(&input)
+
+				var validationErr *transactionValidationError
+				if !errors.As(err, &validationErr) || !errors.Is(err, ErrInvalidTransaction) {
+					t.Fatalf("expected transaction validation error, got %v", err)
+				}
+				if id != invalid.id {
+					t.Fatalf("the string of the caller changed to %q", id)
+				}
+			})
+		}
+	}
+}
+
+func TestValidateCreateTransactionInputRejectsSameWalletInDifferentNotations(t *testing.T) {
+	tests := []struct {
+		name        string
+		source      string
+		destination string
+	}{
+		{"upper-case and lower-case", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"},
+		{"braces and plain", "{aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee}", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"},
+		{"urn and without hyphens", "urn:uuid:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "AAAAAAAABBBBCCCCDDDDEEEEEEEEEEEE"},
+		{"padded with spaces", "  aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\n"},
+		{"identical", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"},
+	}
+
+	for _, test := range tests {
+		for _, transactionType := range []domain.TransactionType{domain.TRANSACTION_TRANSFER, domain.TRANSACTION_FEE, domain.TRANSACTION_SALE} {
+			t.Run(test.name+"/"+string(transactionType), func(t *testing.T) {
+				source, destination := test.source, test.destination
+				input := CreateTransactionInput{Type: transactionType, Amount: 50, SourceWalletID: &source, DestinationWalletID: &destination}
+
+				err := validateCreateTransactionInput(&input)
+
+				var validationErr *transactionValidationError
+				if !errors.As(err, &validationErr) || !errors.Is(err, ErrInvalidTransaction) {
+					t.Fatalf("expected transaction validation error, got %v", err)
+				}
+				if source != test.source || destination != test.destination {
+					t.Fatalf("the strings of the caller changed: %q %q", source, destination)
+				}
+			})
+		}
+	}
+}
+
+func TestValidateCreateTransactionInputRejectsUncleanText(t *testing.T) {
+	tests := []struct {
+		name string
+		text string
+	}{
+		{"NUL character", "pay\x00ment"},
+		{"tab inside", "pay\tment"},
+		{"line feed inside", "pay\nment"},
+		{"carriage return inside", "pay\rment"},
+		{"escape character", "pay\x1bment"},
+		{"delete character", "pay\x7fment"},
+		{"next line character", "pay\u0085ment"},
+		{"only a NUL character", "\x00"},
+		{"invalid UTF-8 byte", "pay\xffment"},
+		{"truncated UTF-8 sequence", "pay\xe2\x82"},
+		{"encoded surrogate", "pay\xed\xa0\x80ment"},
+	}
+
+	for _, test := range tests {
+		inputs := map[string]func(text string) CreateTransactionInput{
+			"description": func(text string) CreateTransactionInput {
+				input := testInput(domain.TRANSACTION_TRANSFER, 50, true, true)
+				input.Description = text
+				return input
+			},
+			"reference id": func(text string) CreateTransactionInput {
+				input := testInput(domain.TRANSACTION_TRANSFER, 50, true, true)
+				input.ReferenceID = &text
+				return input
+			},
+			"description of a reversal": func(text string) CreateTransactionInput {
+				originID := testOriginID
+				return CreateTransactionInput{Type: domain.TRANSACTION_REVERSAL, ReversalOriginID: &originID, Description: text}
+			},
+			"reference id of a reversal": func(text string) CreateTransactionInput {
+				originID := testOriginID
+				return CreateTransactionInput{Type: domain.TRANSACTION_REVERSAL, ReversalOriginID: &originID, ReferenceID: &text}
+			},
+		}
+		for field, newInput := range inputs {
+			t.Run(test.name+"/"+field, func(t *testing.T) {
+				input := newInput(test.text)
+
+				err := validateCreateTransactionInput(&input)
+
+				var validationErr *transactionValidationError
+				if !errors.As(err, &validationErr) || !errors.Is(err, ErrInvalidTransaction) {
+					t.Fatalf("expected transaction validation error, got %v", err)
+				}
+			})
+		}
+	}
+}
+
+func TestValidateTransactionAssetRejectsInactiveAssets(t *testing.T) {
+	tests := []struct {
+		name   string
+		status domain.AssetStatus
+	}{
+		{"inactive asset", domain.ASSET_INACTIVE},
+		{"empty status", ""},
+		{"unknown status", "DELISTED"},
+		{"lowercase status", "active"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			asset := &domain.Asset{Code: domain.ASSET_BRL, Status: test.status}
+
+			err := validateActiveAsset(asset)
+
+			var validationErr *assetValidationError
+			if !errors.As(err, &validationErr) || !errors.Is(err, ErrInvalidAsset) {
+				t.Fatalf("expected asset validation error, got %v", err)
+			}
+			if asset.Status != test.status || asset.Code != domain.ASSET_BRL {
+				t.Fatalf("asset changed: %+v", *asset)
+			}
+		})
+	}
+}
+
+func TestValidateTransactionRejectsInactiveAssetOfEveryType(t *testing.T) {
+	for _, combo := range newTestPostingCombos() {
+		t.Run(combo.name, func(t *testing.T) {
+			asset := newTestLedgerAsset(domain.ASSET_FIAT, domain.ASSET_BRL)
+			asset.Status = domain.ASSET_INACTIVE
+			source, destination := newTestFundedWallets(asset, combo)
+			transaction := testTransaction(combo.transactionType, 50, source, destination)
+			transaction.Asset = asset
+
+			err := validateTransaction(transaction)
+
+			if !errors.Is(err, ErrInvalidAsset) {
+				t.Fatalf("expected invalid asset error, got %v", err)
+			}
+			assertBalances(t, "source", source, optionalBalances(source, 1000))
+			assertBalances(t, "destination", destination, optionalBalances(destination, 1000))
+		})
+	}
+}
+
+func TestValidateTransactionRejectsReversalOfInactiveAsset(t *testing.T) {
+	source := newTestWallet("source", domain.WALLET_CHECKING_CUSTODY, &balances{free: 100})
+	destination := newTestWallet("destination", domain.WALLET_CHECKING_CUSTODY, &balances{free: 100})
+	origin := testTransaction(domain.TRANSACTION_TRANSFER, 50, source, destination)
+	origin.Status = domain.TRANSACTION_COMPLETED
+	reversal := testReversal(origin, source, destination)
+	reversal.Asset = &domain.Asset{Code: domain.ASSET_BRL, Status: domain.ASSET_INACTIVE}
+
+	err := validateTransaction(reversal)
+
+	if !errors.Is(err, ErrInvalidAsset) {
+		t.Fatalf("expected invalid asset error, got %v", err)
+	}
+	assertBalances(t, "source", source, &balances{free: 100})
+	assertBalances(t, "destination", destination, &balances{free: 100})
+}
+
+func TestValidateReversalRejectsMoreInvalidReversals(t *testing.T) {
+	otherWalletID := "other"
+	tests := []struct {
+		name   string
+		change func(origin *domain.Transaction, reversal *domain.Transaction)
+	}{
+		{"origin still pending", func(origin, _ *domain.Transaction) { origin.Status = domain.TRANSACTION_PENDING }},
+		{"origin without status", func(origin, _ *domain.Transaction) { origin.Status = "" }},
+		{"origin of an unknown type", func(origin, _ *domain.Transaction) { origin.Type = "UNKNOWN" }},
+		{"origin without type", func(origin, _ *domain.Transaction) { origin.Type = "" }},
+		{"amount greater than the original", func(_, reversal *domain.Transaction) { reversal.Amount = 51 }},
+		{"amount lower than the original by one", func(_, reversal *domain.Transaction) { reversal.Amount = 49 }},
+		{"zero amount", func(_, reversal *domain.Transaction) { reversal.Amount = 0 }},
+		{"negative amount", func(_, reversal *domain.Transaction) { reversal.Amount = -50 }},
+		{"without origin", func(_, reversal *domain.Transaction) { reversal.ReversalOrigin = nil }},
+		{"source wallet of another wallet", func(_, reversal *domain.Transaction) {
+			reversal.SourceWallet = &domain.Wallet{ID: otherWalletID, Status: domain.WALLET_ACTIVE, AssetID: "asset"}
+		}},
+		{"without source wallet", func(_, reversal *domain.Transaction) { reversal.SourceWallet = nil }},
+		{"without destination wallet", func(_, reversal *domain.Transaction) { reversal.DestinationWallet = nil }},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			source := newTestWallet("source", domain.WALLET_CHECKING_CUSTODY, &balances{free: 100})
+			destination := newTestWallet("destination", domain.WALLET_CHECKING_CUSTODY, &balances{free: 100})
+			origin := testTransaction(domain.TRANSACTION_TRANSFER, 50, source, destination)
+			origin.Status = domain.TRANSACTION_COMPLETED
+			reversal := testReversal(origin, source, destination)
+
+			test.change(origin, reversal)
+
+			err := validateTransaction(reversal)
+			var validationErr *transactionValidationError
+			if !errors.As(err, &validationErr) || !errors.Is(err, ErrInvalidTransaction) {
+				t.Fatalf("expected transaction validation error, got %v", err)
+			}
+			assertBalances(t, "source", source, &balances{free: 100})
+			assertBalances(t, "destination", destination, &balances{free: 100})
+		})
+	}
+}
+
+func TestValidateReversalOfStateChangeRejectsDestinationWallet(t *testing.T) {
+	wallet := newTestWallet("source", domain.WALLET_SAVINGS, &balances{reserved: 100})
+	other := newTestWallet("destination", domain.WALLET_SAVINGS, &balances{})
+	origin := testTransaction(domain.TRANSACTION_RESERVE, 50, wallet, nil)
+	origin.Status = domain.TRANSACTION_COMPLETED
+	reversal := testReversal(origin, wallet)
+	reversal.DestinationWallet = other
+
+	err := validateTransaction(reversal)
+
+	if !errors.Is(err, ErrInvalidTransaction) {
+		t.Fatalf("expected invalid transaction error, got %v", err)
+	}
+	assertBalances(t, "source", wallet, &balances{reserved: 100})
+	assertBalances(t, "destination", other, &balances{})
+}
+
+func TestValidateTransactionRejectsReversalOfTransactionWithoutWallets(t *testing.T) {
+	origin := testTransaction(domain.TRANSACTION_DEPOSIT, 50, nil, nil)
+	origin.Status = domain.TRANSACTION_COMPLETED
+	reversal := testReversal(origin)
+
+	err := validateTransaction(reversal)
+
+	if !errors.Is(err, ErrInvalidTransaction) {
+		t.Fatalf("expected invalid transaction error, got %v", err)
+	}
+}
+
+func TestValidateTransactionWalletsAssetRules(t *testing.T) {
+	tests := []struct {
+		name             string
+		transactionAsset string
+		sourceAsset      string
+		destAsset        string
+		wantValid        bool
+	}{
+		{"wallets and transaction of the same asset", "asset-a", "asset-a", "asset-a", true},
+		{"transaction asset not set yet takes the asset of the wallets", "", "asset-a", "asset-a", true},
+		{"source wallet of another asset than the transaction", "asset-a", "asset-b", "asset-a", false},
+		{"destination wallet of another asset than the transaction", "asset-a", "asset-a", "asset-b", false},
+		{"wallets of different assets without transaction asset", "", "asset-a", "asset-b", false},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			source := newTestWallet("source", domain.WALLET_CHECKING_CUSTODY, &balances{free: 100})
+			destination := newTestWallet("destination", domain.WALLET_CHECKING_CUSTODY, &balances{free: 100})
+			source.AssetID, destination.AssetID = test.sourceAsset, test.destAsset
+			transaction := testTransaction(domain.TRANSACTION_TRANSFER, 50, source, destination)
+			transaction.AssetID = test.transactionAsset
+
+			err := validateTransaction(transaction)
+
+			if test.wantValid && err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !test.wantValid && !errors.Is(err, ErrInvalidTransaction) {
+				t.Fatalf("expected invalid transaction error, got %v", err)
+			}
+			assertBalances(t, "source", source, &balances{free: 100})
+			assertBalances(t, "destination", destination, &balances{free: 100})
+		})
+	}
+}
+
+func TestValidateWalletRuleRejectsUnsupportedTypes(t *testing.T) {
+	for _, transactionType := range []domain.TransactionType{domain.TRANSACTION_REVERSAL, "UNKNOWN", "", "deposit"} {
+		t.Run(string(transactionType), func(t *testing.T) {
+			err := validateWalletRule(transactionType, true, true)
+
+			var validationErr *transactionValidationError
+			if !errors.As(err, &validationErr) || !errors.Is(err, ErrInvalidTransaction) {
+				t.Fatalf("expected transaction validation error, got %v", err)
+			}
+		})
+	}
+}
+
+func TestTransactionValidationErrorMessageAndSentinel(t *testing.T) {
+	err := &transactionValidationError{message: "reason"}
+
+	if got := err.Error(); got != "TransactionValidationError:reason" {
+		t.Fatalf("Error() = %q, want %q", got, "TransactionValidationError:reason")
+	}
+	if !errors.Is(err, ErrInvalidTransaction) || err.Unwrap() != ErrInvalidTransaction {
+		t.Fatalf("expected the error to wrap ErrInvalidTransaction, got %v", err.Unwrap())
+	}
+}
+
+// helpers
+func assertOptionalString(t *testing.T, label string, got *string, want string) {
+	t.Helper()
+	if want == "" {
+		if got != nil {
+			t.Fatalf("%s = %q, want nil", label, *got)
+		}
+		return
+	}
+	if got == nil || *got != want {
+		t.Fatalf("%s = %v, want %q", label, got, want)
+	}
+}
+
+// optionalBalances returns the balances of a funded wallet, or nil when the wallet does not take part in the transaction
+func optionalBalances(wallet *domain.Wallet, funds int64) *balances {
+	if wallet == nil {
+		return nil
+	}
+	return &balances{free: funds, reserved: funds, hold: funds}
 }

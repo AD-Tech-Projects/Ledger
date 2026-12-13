@@ -49,7 +49,7 @@ func validateCreateWalletInput(input *CreateWalletInput) error {
 	input.OwnerID = strings.TrimSpace(input.OwnerID)
 	hasOwnerID := input.OwnerID != ""
 	hasIdentity := hasOwnerIdentity(input.Owner)
-	isSameOwner := input.OwnerID == input.Owner.ID
+	isSameOwner := input.Owner != nil && input.OwnerID == input.Owner.ID
 	switch {
 	case hasOwnerID && hasIdentity && !isSameOwner:
 		return &walletValidationError{message: "owner id and owner identity must refer to the same owner"}
