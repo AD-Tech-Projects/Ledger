@@ -3,8 +3,10 @@ package services
 import (
 	"errors"
 	"fmt"
+	"math"
 
 	"github.com/AD-Tech-Projects/Ledger/packages/domain"
+	"github.com/AD-Tech-Projects/Ledger/packages/services/helpers"
 )
 
 var ErrTransactionFailed = errors.New("transaction failed")
@@ -132,9 +134,17 @@ func applyTransaction(transaction *domain.Transaction) error {
 	}
 
 	if err := applyBalanceEffect(effectType, transaction.SourceWallet, transaction.DestinationWallet, transaction.Amount); err != nil {
-		return &transactionError{operation: transaction.Type, message: "failed to apply balance changes", cause: err}
+		return &transactionError{operation: transaction.Type, message: balanceFailureMessage(transaction.Asset, err), cause: err}
 	}
 	return nil
+}
+
+func balanceFailureMessage(asset *domain.Asset, failure error) string {
+	message := "failed to apply balance changes"
+	if asset != nil && errors.Is(failure, ErrBalanceLimitExceeded) {
+		message += fmt.Sprintf(" (a wallet holds at most %s %s)", helpers.FormatUnits(math.MaxInt64, asset.DecimalPlaces), asset.Code)
+	}
+	return message
 }
 
 func applyBalanceEffect(effectType domain.TransactionType, source *domain.Wallet, destination *domain.Wallet, amount int64) error {
@@ -204,6 +214,9 @@ func transferFreeBalance(source *domain.Wallet, destination *domain.Wallet, amou
 		return err
 	}
 
+	if err := validateWalletCapacity(destination, amount); err != nil {
+		return err
+	}
 	if err := moveFreeBalanceToHold(source, amount); err != nil {
 		return err
 	}

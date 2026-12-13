@@ -38,14 +38,14 @@ func encodeJSONResponse[T any](c *gin.Context, status int, result T) {
 
 func writeError(c *gin.Context, status int, err error) {
 	_ = c.Error(err)
-	c.String(status, err.Error())
+	c.JSON(status, gin.H{"error": err.Error(), "status": status})
 }
 
 // writeInternalServerError answers with a generic text: the real error (which may come from the database) is only kept in
 // the gin errors, so the request logger logs it, and never reaches the client
 func writeInternalServerError(c *gin.Context, err error) {
 	_ = c.Error(err)
-	c.String(http.StatusInternalServerError, "internal server error")
+	c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error(), "status": http.StatusInternalServerError})
 }
 
 func writeBadRequest(c *gin.Context, err error) {

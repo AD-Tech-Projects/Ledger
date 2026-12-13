@@ -8,7 +8,7 @@ import (
 // locked with SELECT ... FOR UPDATE and persists them in the same database transaction
 
 func increaseFreeBalance(wallet *domain.Wallet, amount int64) error {
-	if err := validateAmount(amount); err != nil {
+	if err := validateWalletCapacity(wallet, amount); err != nil {
 		return err
 	}
 
@@ -29,6 +29,9 @@ func moveFreeBalanceToReserved(wallet *domain.Wallet, amount int64) error {
 	if err := validateFreeBalance(wallet, amount); err != nil {
 		return err
 	}
+	if err := validateBalanceIncrease(wallet.ReservedBalance, amount, "reserved"); err != nil {
+		return err
+	}
 
 	wallet.FreeBalance -= amount
 	wallet.ReservedBalance += amount
@@ -37,6 +40,9 @@ func moveFreeBalanceToReserved(wallet *domain.Wallet, amount int64) error {
 
 func moveReservedBalanceToFree(wallet *domain.Wallet, amount int64) error {
 	if err := validateReservedBalance(wallet, amount); err != nil {
+		return err
+	}
+	if err := validateBalanceIncrease(wallet.FreeBalance, amount, "free"); err != nil {
 		return err
 	}
 
@@ -49,6 +55,9 @@ func moveFreeBalanceToHold(wallet *domain.Wallet, amount int64) error {
 	if err := validateFreeBalance(wallet, amount); err != nil {
 		return err
 	}
+	if err := validateBalanceIncrease(wallet.HoldBalance, amount, "hold"); err != nil {
+		return err
+	}
 
 	wallet.FreeBalance -= amount
 	wallet.HoldBalance += amount
@@ -56,7 +65,7 @@ func moveFreeBalanceToHold(wallet *domain.Wallet, amount int64) error {
 }
 
 func increaseHoldBalance(wallet *domain.Wallet, amount int64) error {
-	if err := validateAmount(amount); err != nil {
+	if err := validateWalletCapacity(wallet, amount); err != nil {
 		return err
 	}
 
@@ -75,6 +84,9 @@ func decreaseHoldBalance(wallet *domain.Wallet, amount int64) error {
 
 func moveHoldBalanceToFree(wallet *domain.Wallet, amount int64) error {
 	if err := validateHoldBalance(wallet, amount); err != nil {
+		return err
+	}
+	if err := validateBalanceIncrease(wallet.FreeBalance, amount, "free"); err != nil {
 		return err
 	}
 
