@@ -2,6 +2,8 @@ package services
 
 import (
 	"errors"
+	"math"
+	"strings"
 	"testing"
 
 	"github.com/AD-Tech-Projects/Ledger/packages/domain"
@@ -215,7 +217,16 @@ func newTestWallet(id string, walletType domain.WalletType, state *balances) *do
 }
 
 func testTransaction(transactionType domain.TransactionType, amount int64, source, destination *domain.Wallet) *domain.Transaction {
+	assetID := "asset"
+	if source != nil {
+		assetID = source.AssetID
+	} else if destination != nil {
+		assetID = destination.AssetID
+	}
+
 	return &domain.Transaction{
+		AssetID:           assetID,
+		Asset:             &domain.Asset{ID: assetID, Code: domain.ASSET_BRL, Status: domain.ASSET_ACTIVE},
 		Type:              transactionType,
 		Amount:            amount,
 		SourceWallet:      source,
@@ -239,6 +250,8 @@ func testReversal(origin *domain.Transaction, wallets ...*domain.Wallet) *domain
 
 	sourceID, destinationID := getReversalWalletIDs(origin)
 	return &domain.Transaction{
+		AssetID:           origin.AssetID,
+		Asset:             origin.Asset,
 		Type:              domain.TRANSACTION_REVERSAL,
 		Amount:            origin.Amount,
 		ReversalOrigin:    origin,
@@ -259,5 +272,414 @@ func assertBalances(t *testing.T, label string, wallet *domain.Wallet, want *bal
 	if wallet.FreeBalance != want.free || wallet.ReservedBalance != want.reserved || wallet.HoldBalance != want.hold {
 		t.Fatalf("unexpected %s balances: free=%d reserved=%d hold=%d, want free=%d reserved=%d hold=%d",
 			label, wallet.FreeBalance, wallet.ReservedBalance, wallet.HoldBalance, want.free, want.reserved, want.hold)
+	}
+}
+
+// # Main Flux
+func TestTransactionWalletRulesCases(t *testing.T) {
+	tests := map[domain.TransactionType]transactionWalletRule{
+		domain.TRANSACTION_DEPOSIT:    {source: walletForbidden, destination: walletRequired},
+		domain.TRANSACTION_WITHDRAWAL: {source: walletRequired, destination: walletForbidden},
+		domain.TRANSACTION_TRANSFER:   {source: walletRequired, destination: walletRequired},
+		domain.TRANSACTION_YIELD:      {source: walletOptional, destination: walletRequired},
+		domain.TRANSACTION_SALE:       {source: walletOptional, destination: walletRequired},
+		domain.TRANSACTION_FEE:        {source: walletRequired, destination: walletOptional},
+		domain.TRANSACTION_PURCHASE:   {source: walletRequired, destination: walletOptional},
+		domain.TRANSACTION_RESERVE:    {source: walletRequired, destination: walletForbidden},
+		domain.TRANSACTION_RELEASE:    {source: walletRequired, destination: walletForbidden},
+		domain.TRANSACTION_HOLD:       {source: walletRequired, destination: walletForbidden},
+		domain.TRANSACTION_UNHOLD:     {source: walletRequired, destination: walletForbidden},
+	}
+
+	if len(transactionWalletRules) != len(tests) {
+		t.Fatalf("transactionWalletRules has %d types, want %d", len(transactionWalletRules), len(tests))
+	}
+	for transactionType, want := range tests {
+		if got, ok := transactionWalletRules[transactionType]; !ok || got != want {
+			t.Fatalf("transactionWalletRules[%s] = %+v (found %v), want %+v", transactionType, got, ok, want)
+		}
+	}
+	if _, ok := transactionWalletRules[domain.TRANSACTION_REVERSAL]; ok {
+		t.Fatal("REVERSAL derives its wallets from the original transaction and must have no wallet rule")
+	}
+}
+
+func TestReversalEffectTypesCases(t *testing.T) {
+	tests := map[domain.TransactionType]domain.TransactionType{
+		domain.TRANSACTION_DEPOSIT:    domain.TRANSACTION_WITHDRAWAL,
+		domain.TRANSACTION_WITHDRAWAL: domain.TRANSACTION_DEPOSIT,
+		domain.TRANSACTION_TRANSFER:   domain.TRANSACTION_TRANSFER,
+		domain.TRANSACTION_YIELD:      domain.TRANSACTION_WITHDRAWAL,
+		domain.TRANSACTION_FEE:        domain.TRANSACTION_SALE,
+		domain.TRANSACTION_SALE:       domain.TRANSACTION_PURCHASE,
+		domain.TRANSACTION_PURCHASE:   domain.TRANSACTION_SALE,
+		domain.TRANSACTION_RESERVE:    domain.TRANSACTION_RELEASE,
+		domain.TRANSACTION_RELEASE:    domain.TRANSACTION_RESERVE,
+		domain.TRANSACTION_HOLD:       domain.TRANSACTION_UNHOLD,
+		domain.TRANSACTION_UNHOLD:     domain.TRANSACTION_HOLD,
+	}
+
+	if len(reversalEffectTypes) != len(tests) {
+		t.Fatalf("reversalEffectTypes has %d types, want %d", len(reversalEffectTypes), len(tests))
+	}
+	for transactionType, want := range tests {
+		got, ok := reversalEffectTypes[transactionType]
+		if !ok || got != want {
+			t.Fatalf("reversalEffectTypes[%s] = %s (found %v), want %s", transactionType, got, ok, want)
+		}
+		if _, hasRule := transactionWalletRules[transactionType]; !hasRule {
+			t.Fatalf("%s is reversible but has no wallet rule", transactionType)
+		}
+	}
+	if _, ok := reversalEffectTypes[domain.TRANSACTION_REVERSAL]; ok {
+		t.Fatal("a reversal cannot be reversed")
+	}
+}
+
+func TestIsBalanceStateTransactionCases(t *testing.T) {
+	tests := []struct {
+		transactionType domain.TransactionType
+		want            bool
+	}{
+		{domain.TRANSACTION_RESERVE, true},
+		{domain.TRANSACTION_RELEASE, true},
+		{domain.TRANSACTION_HOLD, true},
+		{domain.TRANSACTION_UNHOLD, true},
+		{domain.TRANSACTION_DEPOSIT, false},
+		{domain.TRANSACTION_WITHDRAWAL, false},
+		{domain.TRANSACTION_TRANSFER, false},
+		{domain.TRANSACTION_YIELD, false},
+		{domain.TRANSACTION_FEE, false},
+		{domain.TRANSACTION_PURCHASE, false},
+		{domain.TRANSACTION_SALE, false},
+		{domain.TRANSACTION_REVERSAL, false},
+		{"", false},
+		{"UNKNOWN", false},
+	}
+
+	for _, test := range tests {
+		t.Run(string(test.transactionType), func(t *testing.T) {
+			if got := isBalanceStateTransaction(test.transactionType); got != test.want {
+				t.Fatalf("isBalanceStateTransaction(%q) = %v, want %v", test.transactionType, got, test.want)
+			}
+		})
+	}
+}
+
+func TestGetReversalWalletIDsOfEveryType(t *testing.T) {
+	const source, destination = "S", "D"
+	tests := []struct {
+		name            string
+		transactionType domain.TransactionType
+		withSource      bool
+		withDestination bool
+		wantSource      string // "" for nil
+		wantDestination string
+	}{
+		{"deposit", domain.TRANSACTION_DEPOSIT, false, true, destination, ""},
+		{"withdrawal", domain.TRANSACTION_WITHDRAWAL, true, false, "", source},
+		{"transfer", domain.TRANSACTION_TRANSFER, true, true, destination, source},
+		{"yield into a wallet", domain.TRANSACTION_YIELD, false, true, destination, ""},
+		{"yield generated by another wallet", domain.TRANSACTION_YIELD, true, true, destination, ""},
+		{"sale without buyer", domain.TRANSACTION_SALE, false, true, destination, ""},
+		{"sale with buyer", domain.TRANSACTION_SALE, true, true, destination, source},
+		{"fee without revenue wallet", domain.TRANSACTION_FEE, true, false, "", source},
+		{"fee with revenue wallet", domain.TRANSACTION_FEE, true, true, destination, source},
+		{"purchase without seller", domain.TRANSACTION_PURCHASE, true, false, "", source},
+		{"purchase with seller", domain.TRANSACTION_PURCHASE, true, true, destination, source},
+		{"reserve", domain.TRANSACTION_RESERVE, true, false, source, ""},
+		{"release", domain.TRANSACTION_RELEASE, true, false, source, ""},
+		{"hold", domain.TRANSACTION_HOLD, true, false, source, ""},
+		{"unhold", domain.TRANSACTION_UNHOLD, true, false, source, ""},
+		{"unknown type swaps the wallets", "UNKNOWN", true, true, destination, source},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			origin := &domain.Transaction{Type: test.transactionType}
+			if test.withSource {
+				origin.SourceWalletID = ptrTo(source)
+			}
+			if test.withDestination {
+				origin.DestinationWalletID = ptrTo(destination)
+			}
+
+			gotSource, gotDestination := getReversalWalletIDs(origin)
+
+			assertOptionalString(t, "source wallet id", gotSource, test.wantSource)
+			assertOptionalString(t, "destination wallet id", gotDestination, test.wantDestination)
+			if test.withSource && *origin.SourceWalletID != source || test.withDestination && *origin.DestinationWalletID != destination {
+				t.Fatalf("the origin changed: %+v", origin)
+			}
+		})
+	}
+}
+
+func TestWalletIDOfCases(t *testing.T) {
+	tests := []struct {
+		name   string
+		id     *string
+		wallet *domain.Wallet
+		want   string // "" for nil
+	}{
+		{"id wins over the wallet", ptrTo("from-id"), &domain.Wallet{ID: "from-wallet"}, "from-id"},
+		{"id without wallet", ptrTo("from-id"), nil, "from-id"},
+		{"empty id is still an id", ptrTo(""), &domain.Wallet{ID: "from-wallet"}, ""},
+		{"wallet without id", nil, &domain.Wallet{ID: "from-wallet"}, "from-wallet"},
+		{"wallet with an empty id", nil, &domain.Wallet{}, ""},
+		{"neither", nil, nil, ""},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got := walletIDOf(test.id, test.wallet)
+
+			if test.id != nil {
+				if got != test.id {
+					t.Fatalf("walletIDOf returned %v, want the informed id pointer", got)
+				}
+				return
+			}
+			assertOptionalString(t, "wallet id", got, test.want)
+			if got != nil && test.wallet != nil {
+				*got = "changed"
+				if test.wallet.ID != "from-wallet" {
+					t.Fatalf("the wallet id changed through the returned pointer: %q", test.wallet.ID)
+				}
+			}
+		})
+	}
+}
+
+func TestApplyTransactionAtInt64Boundaries(t *testing.T) {
+	tests := []struct {
+		name            string
+		transactionType domain.TransactionType
+		amount          int64
+		source          *balances
+		destination     *balances
+		wantSource      *balances
+		wantDestination *balances
+	}{
+		{"deposit of the largest amount", domain.TRANSACTION_DEPOSIT, math.MaxInt64, nil, &balances{}, nil, &balances{free: math.MaxInt64}},
+		{"withdrawal of the largest balance", domain.TRANSACTION_WITHDRAWAL, math.MaxInt64, &balances{free: math.MaxInt64}, nil, &balances{}, nil},
+		{"transfer of the largest amount", domain.TRANSACTION_TRANSFER, math.MaxInt64, &balances{free: math.MaxInt64}, &balances{}, &balances{}, &balances{free: math.MaxInt64}},
+		{"transfer up to the largest free balance", domain.TRANSACTION_TRANSFER, 50, &balances{free: 100}, &balances{free: math.MaxInt64 - 50}, &balances{free: 50}, &balances{free: math.MaxInt64}},
+		{"transfer up to the largest hold balance", domain.TRANSACTION_TRANSFER, 50, &balances{free: 100}, &balances{hold: math.MaxInt64 - 50}, &balances{free: 50}, &balances{free: 50, hold: math.MaxInt64 - 50}},
+		{"reserve of the largest balance", domain.TRANSACTION_RESERVE, math.MaxInt64, &balances{free: math.MaxInt64}, nil, &balances{reserved: math.MaxInt64}, nil},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			source := newTestWallet("source", domain.WALLET_SAVINGS, test.source)
+			destination := newTestWallet("destination", domain.WALLET_SAVINGS, test.destination)
+
+			if err := applyTransaction(testTransaction(test.transactionType, test.amount, source, destination)); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			assertBalances(t, "source", source, test.wantSource)
+			assertBalances(t, "destination", destination, test.wantDestination)
+		})
+	}
+}
+
+// # Failures
+func TestApplyTransactionOverflowKeepsWalletsUnchanged(t *testing.T) {
+	tests := []struct {
+		name            string
+		transactionType domain.TransactionType
+		source          *balances
+		destination     *balances
+	}{
+		{"deposit above the largest free balance", domain.TRANSACTION_DEPOSIT, nil, &balances{free: math.MaxInt64}},
+		{"yield above the largest free balance", domain.TRANSACTION_YIELD, nil, &balances{free: math.MaxInt64 - 49}},
+		{"sale without buyer above the largest free balance", domain.TRANSACTION_SALE, nil, &balances{free: math.MaxInt64}},
+		{"sale with buyer above the largest free balance of the seller", domain.TRANSACTION_SALE, &balances{free: 100}, &balances{free: math.MaxInt64}},
+		{"transfer above the largest free balance", domain.TRANSACTION_TRANSFER, &balances{free: 100}, &balances{free: math.MaxInt64}},
+		{"transfer above the largest hold balance of the destination", domain.TRANSACTION_TRANSFER, &balances{free: 100}, &balances{free: 7, hold: math.MaxInt64 - 49}},
+		{"transfer above the largest hold balance of the source", domain.TRANSACTION_TRANSFER, &balances{free: 100, hold: math.MaxInt64}, &balances{free: 7}},
+		{"fee paid to a revenue wallet above the largest free balance", domain.TRANSACTION_FEE, &balances{free: 100}, &balances{free: math.MaxInt64}},
+		{"purchase paid to a seller above the largest free balance", domain.TRANSACTION_PURCHASE, &balances{free: 100}, &balances{free: math.MaxInt64 - 49}},
+		{"reserve above the largest reserved balance", domain.TRANSACTION_RESERVE, &balances{free: 100, reserved: math.MaxInt64}, nil},
+		{"release above the largest free balance", domain.TRANSACTION_RELEASE, &balances{free: math.MaxInt64, reserved: 100}, nil},
+		{"hold above the largest hold balance", domain.TRANSACTION_HOLD, &balances{free: 100, hold: math.MaxInt64}, nil},
+		{"unhold above the largest free balance", domain.TRANSACTION_UNHOLD, &balances{free: math.MaxInt64, hold: 100}, nil},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			source := newTestWallet("source", domain.WALLET_SAVINGS, test.source)
+			destination := newTestWallet("destination", domain.WALLET_SAVINGS, test.destination)
+
+			err := applyTransaction(testTransaction(test.transactionType, 50, source, destination))
+
+			if !errors.Is(err, ErrTransactionFailed) {
+				t.Fatalf("expected transaction failure, got %v", err)
+			}
+			assertBalances(t, "source", source, test.source)
+			assertBalances(t, "destination", destination, test.destination)
+		})
+	}
+}
+
+func TestApplyTransactionRejectsInvalidAmountsKeepingWalletsUnchanged(t *testing.T) {
+	types := []domain.TransactionType{
+		domain.TRANSACTION_DEPOSIT, domain.TRANSACTION_WITHDRAWAL, domain.TRANSACTION_TRANSFER, domain.TRANSACTION_YIELD,
+		domain.TRANSACTION_SALE, domain.TRANSACTION_FEE, domain.TRANSACTION_PURCHASE, domain.TRANSACTION_RESERVE,
+		domain.TRANSACTION_RELEASE, domain.TRANSACTION_HOLD, domain.TRANSACTION_UNHOLD,
+	}
+	amounts := []struct {
+		name   string
+		amount int64
+	}{{"zero", 0}, {"negative", -50}, {"smallest int64", math.MinInt64}}
+
+	for _, transactionType := range types {
+		for _, amount := range amounts {
+			t.Run(string(transactionType)+"/"+amount.name, func(t *testing.T) {
+				start := &balances{free: 100, reserved: 100, hold: 100}
+				source := newTestWallet("source", domain.WALLET_SAVINGS, start)
+				destination := newTestWallet("destination", domain.WALLET_SAVINGS, start)
+
+				err := applyTransaction(testTransaction(transactionType, amount.amount, source, destination))
+
+				if !errors.Is(err, ErrTransactionFailed) {
+					t.Fatalf("expected transaction failure, got %v", err)
+				}
+				assertBalances(t, "source", source, start)
+				assertBalances(t, "destination", destination, start)
+			})
+		}
+	}
+}
+
+func TestApplyTransactionRejectsMissingWallets(t *testing.T) {
+	tests := []struct {
+		name            string
+		transactionType domain.TransactionType
+		withSource      bool
+		withDestination bool
+	}{
+		{"deposit without destination", domain.TRANSACTION_DEPOSIT, true, false},
+		{"yield without destination", domain.TRANSACTION_YIELD, true, false},
+		{"withdrawal without source", domain.TRANSACTION_WITHDRAWAL, false, true},
+		{"transfer without source", domain.TRANSACTION_TRANSFER, false, true},
+		{"transfer without destination", domain.TRANSACTION_TRANSFER, true, false},
+		{"sale with buyer but without seller", domain.TRANSACTION_SALE, true, false},
+		{"sale without wallets", domain.TRANSACTION_SALE, false, false},
+		{"fee without source", domain.TRANSACTION_FEE, false, true},
+		{"purchase without wallets", domain.TRANSACTION_PURCHASE, false, false},
+		{"reserve without source", domain.TRANSACTION_RESERVE, false, true},
+		{"release without source", domain.TRANSACTION_RELEASE, false, false},
+		{"hold without source", domain.TRANSACTION_HOLD, false, true},
+		{"unhold without source", domain.TRANSACTION_UNHOLD, false, false},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			start := &balances{free: 100, reserved: 100, hold: 100}
+			var source, destination *domain.Wallet
+			if test.withSource {
+				source = newTestWallet("source", domain.WALLET_SAVINGS, start)
+			}
+			if test.withDestination {
+				destination = newTestWallet("destination", domain.WALLET_SAVINGS, start)
+			}
+
+			err := applyTransaction(testTransaction(test.transactionType, 50, source, destination))
+
+			if !errors.Is(err, ErrTransactionFailed) {
+				t.Fatalf("expected transaction failure, got %v", err)
+			}
+			if test.withSource {
+				assertBalances(t, "source", source, start)
+			}
+			if test.withDestination {
+				assertBalances(t, "destination", destination, start)
+			}
+		})
+	}
+}
+
+func TestApplyTransactionRejectsInvalidTransactions(t *testing.T) {
+	tests := []struct {
+		name        string
+		transaction func(source *domain.Wallet, destination *domain.Wallet) *domain.Transaction
+		wantFailed  bool // transaction failure (HTTP 422) instead of an invalid transaction (HTTP 400)
+	}{
+		{"nil transaction", func(*domain.Wallet, *domain.Wallet) *domain.Transaction { return nil }, false},
+		{"reversal without origin", func(s, d *domain.Wallet) *domain.Transaction {
+			return &domain.Transaction{Type: domain.TRANSACTION_REVERSAL, Amount: 50, SourceWallet: s, DestinationWallet: d}
+		}, false},
+		{"reversal of a reversal", func(s, d *domain.Wallet) *domain.Transaction {
+			origin := &domain.Transaction{Type: domain.TRANSACTION_REVERSAL}
+			return &domain.Transaction{Type: domain.TRANSACTION_REVERSAL, Amount: 50, ReversalOrigin: origin, SourceWallet: s, DestinationWallet: d}
+		}, false},
+		{"reversal of an unknown type", func(s, d *domain.Wallet) *domain.Transaction {
+			origin := &domain.Transaction{Type: "UNKNOWN"}
+			return &domain.Transaction{Type: domain.TRANSACTION_REVERSAL, Amount: 50, ReversalOrigin: origin, SourceWallet: s, DestinationWallet: d}
+		}, false},
+		{"unknown transaction type", func(s, d *domain.Wallet) *domain.Transaction {
+			return testTransaction("UNKNOWN", 50, s, d)
+		}, true},
+		{"empty transaction type", func(s, d *domain.Wallet) *domain.Transaction {
+			return testTransaction("", 50, s, d)
+		}, true},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			start := &balances{free: 100, reserved: 100, hold: 100}
+			source := newTestWallet("source", domain.WALLET_SAVINGS, start)
+			destination := newTestWallet("destination", domain.WALLET_SAVINGS, start)
+
+			err := applyTransaction(test.transaction(source, destination))
+
+			if test.wantFailed {
+				if !errors.Is(err, ErrTransactionFailed) || errors.Is(err, ErrInvalidTransaction) {
+					t.Fatalf("expected only a transaction failure, got %v", err)
+				}
+			} else if !errors.Is(err, ErrInvalidTransaction) || errors.Is(err, ErrTransactionFailed) {
+				t.Fatalf("expected only an invalid transaction error, got %v", err)
+			}
+			assertBalances(t, "source", source, start)
+			assertBalances(t, "destination", destination, start)
+		})
+	}
+}
+
+func TestTransactionErrorCases(t *testing.T) {
+	cause := errors.New("insufficient free balance")
+
+	tests := []struct {
+		name  string
+		cause error
+	}{
+		{"with the cause of the failure", cause},
+		{"without cause", nil},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := &transactionError{operation: domain.TRANSACTION_TRANSFER, message: "failed to apply balance changes", cause: test.cause}
+
+			message := err.Error()
+
+			if !strings.Contains(message, string(domain.TRANSACTION_TRANSFER)) || !strings.Contains(message, "failed to apply balance changes") {
+				t.Fatalf("Error() = %q, want the operation and the message", message)
+			}
+			if test.cause != nil && !strings.Contains(message, test.cause.Error()) {
+				t.Fatalf("Error() = %q, want the cause %q", message, test.cause)
+			}
+			if !errors.Is(err, ErrTransactionFailed) {
+				t.Fatal("expected the error to match ErrTransactionFailed")
+			}
+			if got := errors.Is(err, cause); got != (test.cause != nil) {
+				t.Fatalf("errors.Is(err, cause) = %v, want %v", got, test.cause != nil)
+			}
+			if errors.Is(err, ErrInvalidTransaction) {
+				t.Fatal("a failed transaction must not match ErrInvalidTransaction")
+			}
+		})
 	}
 }
