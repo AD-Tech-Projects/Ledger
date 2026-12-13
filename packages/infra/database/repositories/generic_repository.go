@@ -149,9 +149,9 @@ func (r *GormRepository[M, E]) FindAll(
 	return entities, nil
 }
 
-// NOTE - domain entities do not carry the creation timestamp, so it must never be overwritten on updates
 func (r *GormRepository[M, E]) Update(ctx context.Context, domainEntity *E) error {
 	model := r.fromDomain(domainEntity)
+	// NOTE - domain entities do not carry the creation timestamp, so it must never be overwritten on updates
 	return r.db.WithContext(ctx).Omit("created_at").Save(model).Error
 }
 
@@ -167,14 +167,14 @@ func (r *GormRepository[M, E]) Transaction(
 	return r.db.WithContext(ctx).Transaction(fn)
 }
 
-// NOTE - locks the selected rows (SELECT ... FOR UPDATE) until the end of the database transaction
+// Locks the selected rows (SELECT ... FOR UPDATE) until the end of the database transaction
 func ForUpdate[M any]() QueryOption[M] {
 	return func(db *gorm.DB) *gorm.DB {
 		return db.Clauses(clause.Locking{Strength: clause.LockingStrengthUpdate})
 	}
 }
 
-// NOTE - joins the association (loading it and allowing filtering and sorting by its fields); the zero value of
+// Joins the association (loading it and allowing filtering and sorting by its fields); the zero value of
 // Association is not declared by MustAssociation, so it is rejected as a query error instead of joining nothing
 func Join[M any, T any](association Association[M, T]) QueryOption[M] {
 	return func(db *gorm.DB) *gorm.DB {
