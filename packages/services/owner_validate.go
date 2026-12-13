@@ -70,3 +70,40 @@ var ownerDocumentFormats = map[domain.CountryCode]map[domain.OwnerType]func(docu
 		domain.OWNER_COMPANY:    helpers.IsNotEmpty,
 	},
 }
+
+// resolveOwnerUniqueIdentifier returns the unique identifier COUNTRY:TYPE:DOCUMENT in upper-case for the informed country,
+// type and document. A value with three parts separated by ":" is a pre-built identifier: its document is normalized again
+// and its country and type must be the informed ones. Any other value is the document, whose letters and digits are kept.
+// NOTE - the unknown country (empty) is accepted, so owners registered before the country existed can still be found
+func resolveOwnerUniqueIdentifier(countryCode domain.CountryCode, ownerType domain.OwnerType, value string) (string, error) {
+	if _, isKnownCountry := ownerDocumentFormats[countryCode]; !isKnownCountry && countryCode != domain.COUNTRY_UNKNOWN {
+		return "", &ownerValidationError{message: fmt.Sprintf("owner country code %q is not supported", countryCode)}
+	}
+	isKnownType := ownerType == domain.OWNER_INDIVIDUAL || ownerType == domain.OWNER_COMPANY
+	if !isKnownType {
+		return "", &ownerValidationError{message: fmt.Sprintf("owner type %q is invalid", ownerType)}
+	}
+
+	document := value
+	parts := strings.Split(value, ":")
+	if len(parts) == 3 {
+		isInformedCountryAndType := strings.EqualFold(parts[0], string(countryCode)) && strings.EqualFold(parts[1], string(ownerType))
+		if !isInformedCountryAndType {
+			return "", &ownerValidationError{message: "owner unique identifier must have the informed country and type"}
+		}
+		document = parts[2]
+	}
+
+	normalizedDocument := helpers.NormalizeDocument(document)
+	if normalizedDocument == "" {
+		return "", &ownerValidationError{message: "owner document is required"}
+	}
+
+	return buildOwnerUniqueIdentifier(countryCode, ownerType, normalizedDocument), nil
+}
+
+// buildOwnerUniqueIdentifier builds the identifier in the format COUNTRY:TYPE:DOCUMENT in upper-case, keeping only the
+// letters and digits of the document
+func buildOwnerUniqueIdentifier(countryCode domain.CountryCode, ownerType domain.OwnerType, document string) string {
+	return strings.ToUpper(fmt.Sprintf("%s:%s:%s", countryCode, ownerType, helpers.NormalizeDocument(document)))
+}

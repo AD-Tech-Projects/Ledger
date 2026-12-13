@@ -4,9 +4,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/google/uuid"
-
 	"github.com/AD-Tech-Projects/Ledger/packages/domain"
+	"github.com/AD-Tech-Projects/Ledger/packages/services/helpers"
 )
 
 type transactionValidationError struct {
@@ -43,12 +42,18 @@ func validateCreateTransactionInput(input *CreateTransactionInput) error {
 	if err := validateTransactionType(input.Type); err != nil {
 		return err
 	}
+	if !helpers.IsCleanText(input.Description) {
+		return &transactionValidationError{message: "description must not have control characters or invalid UTF-8"}
+	}
+	if input.ReferenceID != nil && !helpers.IsCleanText(*input.ReferenceID) {
+		return &transactionValidationError{message: "reference id must not have control characters or invalid UTF-8"}
+	}
 
 	if input.Type == domain.TRANSACTION_REVERSAL {
 		if input.ReversalOriginID == nil {
 			return &transactionValidationError{message: "reversal origin id (origin transaction id) is required"}
 		}
-		if err := validateUUID(*input.ReversalOriginID, "reversal origin id"); err != nil {
+		if err := canonicalizeUUID(&input.ReversalOriginID, "reversal origin id"); err != nil {
 			return err
 		}
 		if input.SourceWalletID != nil || input.DestinationWalletID != nil {
@@ -69,15 +74,11 @@ func validateCreateTransactionInput(input *CreateTransactionInput) error {
 	if err := validateWalletRule(input.Type, input.SourceWalletID != nil, input.DestinationWalletID != nil); err != nil {
 		return err
 	}
-	if input.SourceWalletID != nil {
-		if err := validateUUID(*input.SourceWalletID, "source wallet id"); err != nil {
-			return err
-		}
+	if err := canonicalizeUUID(&input.SourceWalletID, "source wallet id"); err != nil {
+		return err
 	}
-	if input.DestinationWalletID != nil {
-		if err := validateUUID(*input.DestinationWalletID, "destination wallet id"); err != nil {
-			return err
-		}
+	if err := canonicalizeUUID(&input.DestinationWalletID, "destination wallet id"); err != nil {
+		return err
 	}
 	if input.SourceWalletID != nil && input.DestinationWalletID != nil && *input.SourceWalletID == *input.DestinationWalletID {
 		return &transactionValidationError{message: "source and destination wallets cannot be the same"}
@@ -96,6 +97,9 @@ func validateTransaction(transaction *domain.Transaction) error {
 	}
 	if transaction.Amount <= 0 {
 		return &transactionValidationError{message: "transaction amount must be greater than zero"}
+	}
+	if err := validateActiveAsset(transaction.Asset); err != nil {
+		return err
 	}
 
 	if transaction.Type == domain.TRANSACTION_REVERSAL {
@@ -223,10 +227,18 @@ func validateTransactionType(transactionType domain.TransactionType) error {
 	return &transactionValidationError{message: fmt.Sprintf("unsupported transaction type %q", transactionType)}
 }
 
-func validateUUID(value string, field string) error {
-	if _, err := uuid.Parse(value); err != nil {
+// canonicalizeUUID replaces the informed identifier by its canonical form (lower-case, hyphenated), so identifiers written
+// in other formats are compared, locked and matched exactly as the stored ones
+// NOTE - it changes the pointed variable, a contract shared with validateCreateTransactionInput
+func canonicalizeUUID(id **string, field string) error {
+	if *id == nil {
+		return nil
+	}
+	canonical, err := helpers.CanonicalUUID(**id)
+	if err != nil {
 		return &transactionValidationError{message: field + " must be a valid UUID"}
 	}
+	*id = &canonical
 	return nil
 }
 

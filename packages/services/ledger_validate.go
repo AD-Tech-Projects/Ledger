@@ -3,6 +3,8 @@ package services
 import (
 	"errors"
 	"fmt"
+	"math/big"
+	"sort"
 	"strings"
 
 	"github.com/google/uuid"
@@ -13,6 +15,10 @@ import (
 var (
 	ErrInvalidLedgerAccount = errors.New("invalid ledger account")
 	ErrInvalidLedgerEntry   = errors.New("invalid ledger entry")
+
+	// ErrLedgerNotConfigured means a ledger account needed to post a transaction is missing, inactive or misconfigured
+	// (a configuration problem, not a problem of the request)
+	ErrLedgerNotConfigured = errors.New("ledger not configured")
 )
 
 type ledgerAccountValidationError struct {
@@ -81,11 +87,11 @@ func validateLedgerAccount(account *domain.LedgerAccount) error {
 
 // validateLedgerEntries checks the entries of one ledger transaction, each one with its ledger account loaded: positive
 // amount, valid direction, an ACTIVE account of the same asset as the entry, and sequences from 1 to the number of entries
-// without gaps or repetitions (in any order)
-// NOTE - the balance of debits and credits per asset is not checked here
+// without gaps or repetitions (in any order). It also requires at least two entries and, for each asset, the sum of the
+// debits equal to the sum of the credits (double-entry bookkeeping)
 func validateLedgerEntries(entries []*domain.LedgerEntry) error {
-	if len(entries) == 0 {
-		return &ledgerEntryValidationError{message: "at least one ledger entry is required"}
+	if len(entries) < 2 {
+		return &ledgerEntryValidationError{message: "at least two ledger entries are required"}
 	}
 
 	ledgerTransactionID := ""
@@ -94,6 +100,8 @@ func validateLedgerEntries(entries []*domain.LedgerEntry) error {
 	}
 	entryCount := int64(len(entries))
 	usedSequences := make(map[int64]bool, len(entries))
+	// NOTE - debits minus credits, exact: a posting repeats the same amount (a transfer does it 3 times), so the sums may exceed int64
+	balanceByAsset := make(map[string]*big.Int)
 
 	for _, entry := range entries {
 		if entry == nil {
@@ -128,6 +136,28 @@ func validateLedgerEntries(entries []*domain.LedgerEntry) error {
 				"ledger entry sequences must go from 1 to %d without gaps or repetitions, got %d", entryCount, entry.Sequence)}
 		}
 		usedSequences[entry.Sequence] = true
+
+		if balanceByAsset[entry.AssetID] == nil {
+			balanceByAsset[entry.AssetID] = new(big.Int)
+		}
+		balance, amount := balanceByAsset[entry.AssetID], big.NewInt(entry.Amount)
+		if entry.Direction == domain.LEDGER_ACCOUNT_DEBIT {
+			balance.Add(balance, amount)
+		} else {
+			balance.Sub(balance, amount)
+		}
+	}
+
+	assetIDs := make([]string, 0, len(balanceByAsset))
+	for assetID := range balanceByAsset {
+		assetIDs = append(assetIDs, assetID)
+	}
+	sort.Strings(assetIDs)
+	for _, assetID := range assetIDs {
+		if balance := balanceByAsset[assetID]; balance.Sign() != 0 {
+			return &ledgerEntryValidationError{message: fmt.Sprintf(
+				"debits and credits of asset %s must be equal, the difference is %s", assetID, balance)}
+		}
 	}
 
 	return nil
