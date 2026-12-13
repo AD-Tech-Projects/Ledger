@@ -2,10 +2,14 @@ package services
 
 import (
 	"errors"
+	"fmt"
+	"math"
+	"strings"
 
 	"github.com/google/uuid"
 
 	"github.com/AD-Tech-Projects/Ledger/packages/domain"
+	"github.com/AD-Tech-Projects/Ledger/packages/services/helpers"
 )
 
 type walletValidationError struct {
@@ -18,6 +22,75 @@ func (e *walletValidationError) Error() string {
 
 func (e *walletValidationError) Unwrap() error {
 	return ErrInvalidWallet
+}
+
+// CreateWalletInput is the request to open a wallet. The owner is either an existing one (OwnerID) or the identity of the
+// one to be found or created (Owner), never both.
+type CreateWalletInput struct {
+	OwnerID   string
+	Owner     *domain.Owner
+	Status    domain.WalletStatus
+	Type      domain.WalletType
+	AssetCode string
+	AccountID *string // optional external account, required by the CHECKING_EXTERNAL and CRYPTO_EXTERNAL types
+}
+
+func hasOwnerIdentity(owner *domain.Owner) bool {
+	return owner != nil && (owner.UniqueIdentifier != "" || owner.Type != "" || owner.CountryCode != "")
+}
+
+// validateCreateWalletInput checks that the owner is informed in exactly one way and canonicalizes the external account id
+// NOTE - it changes the received input (trimmed owner id and canonical account id)
+func validateCreateWalletInput(input *CreateWalletInput) error {
+	if input == nil {
+		return &walletValidationError{message: "wallet is required"}
+	}
+
+	input.OwnerID = strings.TrimSpace(input.OwnerID)
+	hasOwnerID := input.OwnerID != ""
+	hasIdentity := hasOwnerIdentity(input.Owner)
+	isSameOwner := input.OwnerID == input.Owner.ID
+	switch {
+	case hasOwnerID && hasIdentity && !isSameOwner:
+		return &walletValidationError{message: "owner id and owner identity must refer to the same owner"}
+	case !hasOwnerID && !hasIdentity:
+		return &walletValidationError{message: "owner id or owner identity is required"}
+	}
+
+	if input.AccountID != nil {
+		canonicalAccountID, err := helpers.CanonicalUUID(strings.TrimSpace(*input.AccountID))
+		if err != nil {
+			return &walletValidationError{message: "external account id must be a valid UUID"}
+		}
+		input.AccountID = &canonicalAccountID
+	}
+
+	return nil
+}
+
+// walletTypeAccountKinds defines the kind of external account that the wallet types need
+var walletTypeAccountKinds = map[domain.WalletType]domain.AccountKind{
+	domain.WALLET_CHECKING_EXTERNAL: domain.ACCOUNT_BANK,
+	domain.WALLET_CRYPTO_EXTERNAL:   domain.ACCOUNT_CRYPTO,
+}
+
+// validateWalletAccount checks the external account linked to the wallet: it must be the informed one, belong to the
+// owner of the wallet and have the kind required by the wallet type
+func validateWalletAccount(wallet *domain.Wallet, account *domain.Account) error {
+	if wallet == nil || wallet.AccountID == nil {
+		return nil
+	}
+	if account == nil || account.ID != *wallet.AccountID {
+		return &walletValidationError{message: "external account must be loaded"}
+	}
+	if account.OwnerID != wallet.OwnerID {
+		return &walletValidationError{message: "external account must belong to the owner of the wallet"}
+	}
+	if requiredKind, hasRequiredKind := walletTypeAccountKinds[wallet.Type]; hasRequiredKind && account.Kind != requiredKind {
+		return &walletValidationError{message: fmt.Sprintf("wallet type %s requires a %s external account", wallet.Type, requiredKind)}
+	}
+
+	return nil
 }
 
 func validateWallet(wallet *domain.Wallet) error {
@@ -117,6 +190,36 @@ func validateFreeBalance(wallet *domain.Wallet, amount int64) error {
 func validateAmount(amount int64) error {
 	if amount <= 0 {
 		return errors.New("amount must be greater than zero")
+	}
+
+	return nil
+}
+
+// ErrBalanceLimitExceeded is returned when a balance, or the total of the wallet, would exceed the largest int64
+var ErrBalanceLimitExceeded = errors.New("balance limit exceeded")
+
+// validateBalanceIncrease rejects an increase that would overflow the int64 balance
+func validateBalanceIncrease(balance int64, amount int64, state string) error {
+	if balance > math.MaxInt64-amount {
+		return fmt.Errorf("%w: %s balance overflow", ErrBalanceLimitExceeded, state)
+	}
+
+	return nil
+}
+
+// validateWalletCapacity rejects a credit that would make the total of the wallet (free, reserved and hold) exceed an int64,
+// so the limit does not depend on how the balance is split between the states
+func validateWalletCapacity(wallet *domain.Wallet, amount int64) error {
+	if err := validateAmount(amount); err != nil {
+		return err
+	}
+
+	remaining := math.MaxInt64 - amount
+	for _, balance := range []int64{wallet.FreeBalance, wallet.ReservedBalance, wallet.HoldBalance} {
+		if balance > remaining {
+			return fmt.Errorf("%w: the total balance of wallet %s would overflow", ErrBalanceLimitExceeded, wallet.ID)
+		}
+		remaining -= balance
 	}
 
 	return nil

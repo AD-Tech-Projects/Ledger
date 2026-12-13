@@ -2,6 +2,7 @@ package services
 
 import (
 	"errors"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -20,6 +21,21 @@ func (e *assetPriceValidationError) Error() string {
 
 func (e *assetPriceValidationError) Unwrap() error {
 	return ErrInvalidAssetPrice
+}
+
+// maxAssetPriceFuture is how far in the future recordedAt may be, to tolerate clock differences between systems
+const maxAssetPriceFuture = 5 * time.Minute
+
+// validateAssetPriceRecordedAt rejects a quote recorded in the future (beyond the tolerance), given the current time
+func validateAssetPriceRecordedAt(price *domain.AssetPrice, now time.Time) error {
+	if price == nil {
+		return &assetPriceValidationError{message: "asset price is required"}
+	}
+	if price.RecordedAt.After(now.Add(maxAssetPriceFuture)) {
+		return &assetPriceValidationError{message: "recorded at must not be in the future"}
+	}
+
+	return nil
 }
 
 // validateAssetPrice checks a quote: a positive price of one unit of the asset in the smallest unit of the quote asset,

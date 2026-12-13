@@ -3,11 +3,13 @@ package services
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/google/uuid"
 
 	"github.com/AD-Tech-Projects/Ledger/packages/domain"
+	"github.com/AD-Tech-Projects/Ledger/packages/services/helpers"
 )
 
 var ErrInvalidAccount = errors.New("invalid external account")
@@ -23,6 +25,8 @@ func (e *accountValidationError) Error() string {
 func (e *accountValidationError) Unwrap() error {
 	return ErrInvalidAccount
 }
+
+var currencyPattern = regexp.MustCompile(`^[A-Z]{3}$`)
 
 // validateAccount checks an external account: its owner, its country and the fields of its kind. A BANK account needs
 // the currency and the account number or IBAN, a CRYPTO account needs the network and the address, and neither kind
@@ -40,6 +44,14 @@ func validateAccount(account *domain.Account) error {
 		return &accountValidationError{message: fmt.Sprintf("external account country code %q is not supported", account.CountryCode)}
 	}
 
+	textFields := []string{account.Currency, account.InstitutionName, account.BranchCode, account.AccountNumber,
+		account.RoutingCode, account.IBAN, account.BIC, account.CryptoNetwork, account.CryptoAddress, account.CryptoMemo}
+	for _, field := range textFields {
+		if !helpers.IsCleanText(field) {
+			return &accountValidationError{message: "external account fields must not have control characters or invalid UTF-8"}
+		}
+	}
+
 	hasBankFields := hasAnyValue(account.Currency, account.InstitutionName, account.BranchCode, account.AccountNumber,
 		account.RoutingCode, account.IBAN, account.BIC)
 	hasCryptoFields := hasAnyValue(account.CryptoNetwork, account.CryptoAddress, account.CryptoMemo)
@@ -51,6 +63,9 @@ func validateAccount(account *domain.Account) error {
 		}
 		if !hasAnyValue(account.Currency) {
 			return &accountValidationError{message: "bank accounts require a currency"}
+		}
+		if !currencyPattern.MatchString(account.Currency) {
+			return &accountValidationError{message: "bank account currency must be 3 upper-case letters"}
 		}
 		if !hasAnyValue(account.AccountNumber, account.IBAN) {
 			return &accountValidationError{message: "bank accounts require an account number or an IBAN"}
@@ -68,6 +83,21 @@ func validateAccount(account *domain.Account) error {
 	}
 
 	return nil
+}
+
+// normalizeAccount returns a copy of the account with every text field trimmed and the currency in upper-case; the
+// identifiers are not copied
+func normalizeAccount(account *domain.Account) *domain.Account {
+	normalized := *account
+	normalized.OwnerID = strings.TrimSpace(account.OwnerID)
+	normalized.Currency = strings.ToUpper(strings.TrimSpace(account.Currency))
+	for _, field := range []*string{&normalized.InstitutionName, &normalized.BranchCode, &normalized.AccountNumber,
+		&normalized.RoutingCode, &normalized.IBAN, &normalized.BIC, &normalized.CryptoNetwork, &normalized.CryptoAddress,
+		&normalized.CryptoMemo} {
+		*field = strings.TrimSpace(*field)
+	}
+	normalized.Identifiers = nil
+	return &normalized
 }
 
 func hasAnyValue(values ...string) bool {

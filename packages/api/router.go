@@ -48,23 +48,23 @@ func NewRouter(routeHandlers *hdlrs.Handlers, log logger.ContextLogger, isSwagge
 
 	routes := newDocumentedRoutes(router)
 
-	routes.handle(http.MethodGet, "/health", healthCheckHandler, healthCheckDocs)
+	routes.handle(GET, "/health", healthCheckHandler, HealthCheckDocs)
 
-	routes.handle(http.MethodPost, "/owner", routeHandlers.Owner.Create, hdlrs.CreateOwnerDocs)
+	routes.handle(POST, "/owner", routeHandlers.Owner.Create, hdlrs.CreateOwnerDocs)
 
-	routes.handle(http.MethodPost, "/asset", routeHandlers.Asset.Create, hdlrs.CreateAssetDocs)
-	routes.handle(http.MethodPost, "/asset-price", routeHandlers.AssetPrice.Create, hdlrs.CreateAssetPriceDocs)
+	routes.handle(POST, "/asset", routeHandlers.Asset.Create, hdlrs.CreateAssetDocs)
+	routes.handle(POST, "/asset-price", routeHandlers.AssetPrice.Create, hdlrs.CreateAssetPriceDocs)
 
-	routes.handle(http.MethodPost, "/account", routeHandlers.Account.Create, hdlrs.CreateAccountDocs)
+	routes.handle(POST, "/account", routeHandlers.Account.Create, hdlrs.CreateAccountDocs)
 
-	routes.handle(http.MethodGet, "/wallets", routeHandlers.Wallet.List, hdlrs.ListWalletsDocs)
-	routes.handle(http.MethodPost, "/wallet", routeHandlers.Wallet.Create, hdlrs.CreateWalletDocs)
-	routes.handle(http.MethodGet, "/wallet/:id", routeHandlers.Wallet.GetById, hdlrs.GetWalletDocs)
-	routes.handle(http.MethodDelete, "/wallet/:id", routeHandlers.Wallet.Deactivate, hdlrs.DeactivateWalletDocs)
+	routes.handle(GET, "/wallets", routeHandlers.Wallet.List, hdlrs.ListWalletsDocs)
+	routes.handle(POST, "/wallet", routeHandlers.Wallet.Create, hdlrs.CreateWalletDocs)
+	routes.handle(GET, "/wallet/:id", routeHandlers.Wallet.GetById, hdlrs.GetWalletDocs)
+	routes.handle(DELETE, "/wallet/:id", routeHandlers.Wallet.Deactivate, hdlrs.DeactivateWalletDocs)
 
-	routes.handle(http.MethodGet, "/transactions", routeHandlers.Transaction.List, hdlrs.ListTransactionsDocs)
-	routes.handle(http.MethodPost, "/transaction", routeHandlers.Transaction.Create, hdlrs.CreateTransactionDocs)
-	routes.handle(http.MethodGet, "/transaction/:id", routeHandlers.Transaction.GetById, hdlrs.GetTransactionDocs)
+	routes.handle(GET, "/transactions", routeHandlers.Transaction.List, hdlrs.ListTransactionsDocs)
+	routes.handle(POST, "/transaction", routeHandlers.Transaction.Create, hdlrs.CreateTransactionDocs)
+	routes.handle(GET, "/transaction/:id", routeHandlers.Transaction.GetById, hdlrs.GetTransactionDocs)
 
 	if isSwaggerEnabled {
 		if err := registerSwagger(router, routes.documented); err != nil {
@@ -77,7 +77,7 @@ func NewRouter(routeHandlers *hdlrs.Handlers, log logger.ContextLogger, isSwagge
 	return router
 }
 
-var healthCheckDocs = hdlrs.RouteDocs{
+var HealthCheckDocs = hdlrs.RouteDocs{
 	Tag:     "Health",
 	Summary: "Health check",
 	Success: hdlrs.ResponseDocs{Status: http.StatusOK, Description: "OK", Body: ""},
