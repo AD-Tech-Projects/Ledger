@@ -147,11 +147,11 @@ The financial position of an owner in **a single asset** inside the platform, fo
   | `WALLET_CHECKING_CUSTODY` | `CHECKING_CUSTODY` | Like a checking account: deposits, withdrawals and internal transfers, without yields | Optional, to receive funds |
   | `WALLET_CHECKING_EXTERNAL` | `CHECKING_EXTERNAL` | Payments to bank accounts outside the platform | Required |
   | `WALLET_SAVINGS` | `SAVINGS` | Like a savings account: funds that can earn yield, for example by the CDI rate | Not accepted |
-  | `WALLET_INVESTMENT` | `INVESTMENT` | Amounts allocated to investments, locked until redemption or maturity | Optional |
+  | `WALLET_INVESTMENT` | `INVESTMENT` | Investment positions; movements depend on maturity, redemption, the security and the asset | Optional |
   | `WALLET_CRYPTO_CUSTODY` | `CRYPTO_CUSTODY` | Custody of a crypto asset inside the platform, without yields | Not accepted |
   | `WALLET_CRYPTO_EXTERNAL` | `CRYPTO_EXTERNAL` | Transfers to a crypto wallet outside the platform | Required (crypto address) |
 
-  The external account rule is validated on wallet creation (`walletTypeAccountRules`, in `services/wallet_validate.go`), and an invalid wallet is rejected with `400`. A `YIELD` is only accepted when the wallet that generated the yield is `SAVINGS` or `INVESTMENT` (see section 5). The `*_EXTERNAL` wallets require the `accountId` of an external account (`POST /account`) of the same owner with the kind of the type: `BANK` for `CHECKING_EXTERNAL` and `CRYPTO` for `CRYPTO_EXTERNAL` (`validateWalletAccount`), and wallets of an `INACTIVE` asset are not created (`validateWalletAsset`). The `INVESTMENT` balance is locked against outflows until redemption or maturity, and `*_EXTERNAL` wallets are accepted for payments and transfers outside the platform, but not for yield or balance-state operations. The type does not change the ledger accounts used: all wallets of an asset use the same accounts of the [chart of accounts](./chart-of-accounts.md).
+  The external account rule is validated on wallet creation (`walletTypeAccountRules`, in `services/wallet_validate.go`), and an invalid wallet is rejected with `400`. A `YIELD` is only accepted when the wallet that generated the yield is `SAVINGS` or `INVESTMENT` (see section 5). The `*_EXTERNAL` wallets require the `accountId` of an external account (`POST /account`) of the same owner with the kind of the type: `BANK` for `CHECKING_EXTERNAL` and `CRYPTO` for `CRYPTO_EXTERNAL` (`validateWalletAccount`), and wallets of an `INACTIVE` asset are not created (`validateWalletAsset`). For `INVESTMENT`, where funds go after maturity or redemption depends on the security and the asset; see the business rules in section 5. `*_EXTERNAL` wallets are accepted for payments and transfers outside the platform, but not for yield or balance-state operations. The type does not change the ledger accounts used: all wallets of an asset use the same accounts of the [chart of accounts](./chart-of-accounts.md).
 - `Status`: `ACTIVE` | `INACTIVE`. "Deleting" a wallet means deactivating it, which preserves the history.
 - `Version`: reserved for optimistic locking (not applied yet).
 - `AccountID`: external account of the wallet, used as the source of deposits and the destination of withdrawals and payments. It is required, optional or forbidden according to the `Type` (table above). A wallet points to at most one external account, and an external account can serve several wallets of the same owner.
@@ -318,7 +318,13 @@ An **immutable** debit or credit line in the ledger. This is where the **amounts
   | `RESERVE` / `RELEASE` | required | not accepted | free ↔ reserved |
   | `HOLD` / `UNHOLD` | required | not accepted | free ↔ on hold |
 
-- **Investment wallet balances**: credits to an `INVESTMENT` wallet (deposits, yields and incoming transfers) go to `HoldBalance`, not `FreeBalance`. The balance operation for a withdrawal would debit that held balance directly; it must not first be released to `FreeBalance`. However, the current validation rejects every outgoing transaction from an investment wallet, including `WITHDRAWAL`, and the system has no maturity date, maturity confirmation or redemption state. Therefore, the documentation's “until redemption or maturity” describes the intended lock, but a post-maturity withdrawal is not yet an available flow. When implemented, redemption should be an explicitly authorized `WITHDRAWAL` from the investment wallet, after maturity is confirmed, debiting `HoldBalance` directly.
+- **Investment maturity and redemption (planned business rules)**: behavior depends on the security and the asset.
+  - Stocks and crypto assets have no maturity period; funds leave through redemption.
+  - Treasury securities and funds have a maturity date; when the term ends, the funds go directly to the owner's primary wallet for the same asset.
+  - For RDBs (investment pots/savings jars), once the maturity date has passed, the amount moves to `FreeBalance` in the `INVESTMENT` wallet. The position remains recorded as an investment until the user redeems it, but the amount in `FreeBalance` does not earn yield.
+  - Every user-requested redemption transfers the amount directly to the owner's primary wallet for the same asset. The redemption itself does not first release the amount to `FreeBalance` in the investment wallet.
+
+  **Current implementation**: credits to an `INVESTMENT` wallet (deposits, yields and incoming transfers) go to `HoldBalance`. Validation rejects every outgoing transaction from the wallet, including `WITHDRAWAL`, and the system does not yet record maturity or maturity confirmation. Therefore, the rules above describe the intended behavior; the maturity and redemption flow still needs to be implemented.
 - **Transaction reversal** (`REVERSAL`): requires `reversalOriginId` and a `COMPLETED` original that is not a reversal and has not been reversed. The amount is the same as the original. The reversal swaps source and destination (in balance state changes, it keeps the wallet; in the reversal of a `YIELD`, it leaves out the generating wallet, which was never debited) and applies the opposite effect. The link to the original is in `ReversalOriginID`.
 - **Concurrency**: the wallets are locked with `SELECT ... FOR UPDATE`, always in the same ID order, and the original transaction of a reversal is also locked. This avoids inconsistent balances, deadlocks and duplicate reversals. It was tested with concurrent transfers against PostgreSQL.
 - **Atomicity**: wallet locking, validation, balance updates and the recording of the transaction happen in a single database transaction. A transaction rejected after loading the wallets is recorded as `FAILED` in that same database transaction, without changing the balances. The ledger transaction and its entries are persisted in that same database transaction, and errors of the database roll everything back.
@@ -585,6 +591,7 @@ TigerBeetle, Formance, Modern Treasury (ledger), PostgreSQL (isolation and locki
 - [x] `UNIQUE (ledger_transaction_id, sequence)` in `ledger_entries`
 - [x] `CHECK` constraints (amount > 0, valid direction, balances ≥ 0)
 - [x] `ASSET:OWNER:TYPE` uniqueness among the `ACTIVE` wallets (partial unique index `UNIQUE (asset_id, owner_id, type) WHERE status = 'ACTIVE' AND deleted_at IS NULL` on `wallets`, with a validation error on creation and reactivation)
+- [ ] Persist each investment made, including its date and time, amount, title, maturity period, yield and yield period, status (processing, settled, or failed), and redemption schedule/term (immediate, daily, monthly, semiannual, or annual); longer redemption terms correspond to higher yields
 
 ### Wallets and owners
 
@@ -616,6 +623,7 @@ TigerBeetle, Formance, Modern Treasury (ledger), PostgreSQL (isolation and locki
 - [x] `400`/`404`/`422` responses according to the type of transaction error
 - [x] Reject `INACTIVE` assets and balance overflows in transactions
 - [x] Record the external counterpart of deposits and withdrawals in the ledger (platform reserves `1001`)
+- [ ] Investment maturity and redemption flow according to the security and asset
 - [ ] Cancellation of pending transactions (`CANCELLED`)
 
 ### Accounting core (Milestone 1)
