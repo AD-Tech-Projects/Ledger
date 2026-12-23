@@ -17,6 +17,9 @@ func increaseFreeBalance(wallet *domain.Wallet, amount int64) error {
 }
 
 func decreaseFreeBalance(wallet *domain.Wallet, amount int64) error {
+	if wallet.Type == domain.WALLET_INVESTMENT {
+		return decreaseHoldBalance(wallet, amount)
+	}
 	if err := validateFreeBalance(wallet, amount); err != nil {
 		return err
 	}

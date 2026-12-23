@@ -195,6 +195,9 @@ func creditWallet(wallet *domain.Wallet, amount int64) error {
 	if err := requireWallet(wallet, "destination"); err != nil {
 		return err
 	}
+	if wallet.Type == domain.WALLET_INVESTMENT {
+		return increaseHoldBalance(wallet, amount)
+	}
 	return increaseFreeBalance(wallet, amount)
 }
 
@@ -218,8 +221,21 @@ func transferFreeBalance(source *domain.Wallet, destination *domain.Wallet, amou
 	if err := validateWalletCapacity(destination, amount); err != nil {
 		return err
 	}
+
 	if err := moveFreeBalanceToHold(source, amount); err != nil {
 		return err
+	}
+	if destination.Type == domain.WALLET_INVESTMENT {
+		if err := increaseHoldBalance(destination, amount); err != nil {
+			_ = moveHoldBalanceToFree(source, amount)
+			return err
+		}
+		if err := decreaseHoldBalance(source, amount); err != nil {
+			_ = decreaseHoldBalance(destination, amount)
+			_ = moveHoldBalanceToFree(source, amount)
+			return err
+		}
+		return nil
 	}
 	if err := increaseHoldBalance(destination, amount); err != nil {
 		_ = moveHoldBalanceToFree(source, amount)

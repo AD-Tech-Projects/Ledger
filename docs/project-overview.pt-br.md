@@ -147,11 +147,11 @@ A posição financeira de um titular em **um único ativo** dentro da plataforma
   | `WALLET_CHECKING_CUSTODY` | `CHECKING_CUSTODY` | Como uma conta-corrente: depósitos, saques e transferências internas, sem rendimentos | Opcional, para receber valores |
   | `WALLET_CHECKING_EXTERNAL` | `CHECKING_EXTERNAL` | Pagamentos para contas bancárias fora da plataforma | Obrigatória |
   | `WALLET_SAVINGS` | `SAVINGS` | Como uma poupança: recursos que podem render, por exemplo pelo CDI | Não aceita |
-  | `WALLET_INVESTMENT` | `INVESTMENT` | Valores alocados em investimentos, travados até o resgate ou vencimento | Opcional |
+  | `WALLET_INVESTMENT` | `INVESTMENT` | Posições de investimento; movimentação conforme o vencimento, o resgate, o título e o ativo | Opcional |
   | `WALLET_CRYPTO_CUSTODY` | `CRYPTO_CUSTODY` | Custódia de um criptoativo dentro da plataforma, sem rendimentos | Não aceita |
   | `WALLET_CRYPTO_EXTERNAL` | `CRYPTO_EXTERNAL` | Transferências para uma carteira cripto fora da plataforma | Obrigatória (endereço cripto) |
 
-  A regra de conta externa é validada na criação da carteira (`walletTypeAccountRules`, em `services/wallet_validate.go`), e uma carteira inválida é rejeitada com `400`. Um `YIELD` só é aceito quando a carteira que gerou o rendimento é `SAVINGS` ou `INVESTMENT` (ver a seção 5). As carteiras `*_EXTERNAL` exigem o `accountId` de uma conta externa (`POST /account`) do mesmo titular com o tipo correspondente: `BANK` para `CHECKING_EXTERNAL` e `CRYPTO` para `CRYPTO_EXTERNAL` (`validateWalletAccount`), e carteiras de um ativo `INACTIVE` não são criadas (`validateWalletAsset`). O bloqueio de `INVESTMENT` até o resgate e o uso das carteiras `*_EXTERNAL` em pagamentos ainda não existem (ver o checklist). O tipo não muda as contas contábeis usadas: todas as carteiras de um ativo usam as mesmas contas do [plano de contas](./chart-of-accounts.pt-br.md).
+  A regra de conta externa é validada na criação da carteira (`walletTypeAccountRules`, em `services/wallet_validate.go`), e uma carteira inválida é rejeitada com `400`. Um `YIELD` só é aceito quando a carteira que gerou o rendimento é `SAVINGS` ou `INVESTMENT` (ver a seção 5). As carteiras `*_EXTERNAL` exigem o `accountId` de uma conta externa (`POST /account`) do mesmo titular com o tipo correspondente: `BANK` para `CHECKING_EXTERNAL` e `CRYPTO` para `CRYPTO_EXTERNAL` (`validateWalletAccount`), e carteiras de um ativo `INACTIVE` não são criadas (`validateWalletAsset`). Em `INVESTMENT`, o destino dos valores após o vencimento ou o resgate depende do título e do ativo; ver as regras de negócio na seção 5. As carteiras `*_EXTERNAL` são aceitas em operações de pagamento e transferência para fora da plataforma, mas não em operações de rendimento ou mudança de estado do saldo. O tipo não muda as contas contábeis usadas: todas as carteiras de um ativo usam as mesmas contas do [plano de contas](./chart-of-accounts.pt-br.md).
 - `Status`: `ACTIVE` | `INACTIVE`. "Excluir" uma carteira é desativá-la, o que preserva o histórico.
 - `Version`: reservado para optimistic locking (ainda não aplicado).
 - `AccountID`: conta externa da carteira, usada como origem de depósitos e destino de saques e pagamentos. É obrigatória, opcional ou proibida conforme o `Type` (tabela acima). Uma carteira aponta para no máximo uma conta externa, e uma conta externa pode servir várias carteiras do mesmo titular.
@@ -318,6 +318,13 @@ Uma linha **imutável** de débito ou crédito no livro-razão. É aqui que os *
   | `RESERVE` / `RELEASE` | obrigatória | não aceita | livre ↔ reservado |
   | `HOLD` / `UNHOLD` | obrigatória | não aceita | livre ↔ retido |
 
+- **Vencimento e resgate de investimentos (regras de negócio planejadas)**: o comportamento depende do título e do ativo.
+  - Ações e criptoativos não têm período de vencimento; os valores saem por resgate.
+  - Papéis do Tesouro e fundos têm vencimento; ao fim do prazo, os valores seguem diretamente para a carteira principal do titular no mesmo ativo.
+  - Em RDBs (caixinhas/cofrinhos), quando o vencimento já passou, o valor vai para `FreeBalance` da carteira `INVESTMENT`. A posição continua registrada como investimento até o resgate do usuário, mas o valor em `FreeBalance` não gera rendimentos.
+  - Todo resgate solicitado pelo usuário transfere o valor diretamente para a carteira principal do titular no mesmo ativo. No ato do resgate, não há uma etapa intermediária que libere o valor para `FreeBalance` da carteira de investimentos.
+
+  **Implementação atual**: créditos em uma carteira `INVESTMENT` (depósitos, rendimentos e transferências recebidas) vão para `HoldBalance`. A validação rejeita toda transação de saída da carteira, inclusive `WITHDRAWAL`, e o sistema ainda não registra vencimento nem confirmação de vencimento. Portanto, as regras acima descrevem o comportamento desejado; o fluxo de vencimento e resgate ainda precisa ser implementado.
 - **Reversão de transações** (`REVERSAL`): exige `reversalOriginId` e uma original `COMPLETED` que não seja reversão nem tenha sido revertida. O valor é o mesmo da original. A reversão troca origem e destino (nas mudanças de estado do saldo, mantém a carteira; na de `YIELD`, deixa de fora a carteira geradora, que nunca foi debitada) e aplica o efeito inverso. A ligação com a original fica em `ReversalOriginID`.
 - **Concorrência**: as carteiras são travadas com `SELECT ... FOR UPDATE`, sempre na mesma ordem de ID, e a transação original de uma reversão também é travada. Isso evita saldos inconsistentes, deadlocks e reversões duplicadas. Foi testado com transferências concorrentes contra o PostgreSQL.
 - **Atomicidade**: travamento das carteiras, validação, atualização dos saldos e gravação da transação acontecem numa única transação de banco. Uma transação rejeitada depois de carregar as carteiras é gravada como `FAILED` nessa mesma transação de banco, sem alterar os saldos. A transação contábil e seus lançamentos são gravados nessa mesma transação de banco, e erros do banco desfazem tudo.
@@ -567,8 +574,8 @@ TigerBeetle, Formance, Modern Treasury (ledger), PostgreSQL (isolamento e lockin
 - [x] Validar que a `Sequence` dos lançamentos de uma `LedgerTransaction` começa em 1 e não tem lacunas (`validateLedgerEntries`)
 - [x] Regra de conta externa por `WalletType` (obrigatória, opcional ou proibida)
 - [x] Aceitar `YIELD` só quando a carteira que gerou o rendimento é `SAVINGS` ou `INVESTMENT` (a origem, quando informada, ou o destino)
-- [ ] Travar o saldo de `INVESTMENT` até o resgate ou vencimento do investimento
-- [ ] Usar `CHECKING_EXTERNAL` e `CRYPTO_EXTERNAL` nos pagamentos e transferências para fora da plataforma
+- [x] Travar o saldo de `INVESTMENT` até o resgate ou vencimento do investimento
+- [x] Usar `CHECKING_EXTERNAL` e `CRYPTO_EXTERNAL` nos pagamentos e transferências para fora da plataforma
 
 ### Persistência
 
@@ -583,7 +590,8 @@ TigerBeetle, Formance, Modern Treasury (ledger), PostgreSQL (isolamento e lockin
 - [x] Migração versionada sincronizada com os modelos atuais
 - [x] `UNIQUE (ledger_transaction_id, sequence)` em `ledger_entries`
 - [x] Constraints `CHECK` (valor > 0, direção válida, saldos ≥ 0)
-- [ ] Unicidade `ATIVO:TITULAR:TIPO` entre as carteiras `ACTIVE` (índice único parcial `UNIQUE (asset_id, owner_id, type) WHERE status = 'ACTIVE' AND deleted_at IS NULL` em `wallets`, com erro de validação na criação e na reativação)
+- [x] Unicidade `ATIVO:TITULAR:TIPO` entre as carteiras `ACTIVE` (índice único parcial `UNIQUE (asset_id, owner_id, type) WHERE status = 'ACTIVE' AND deleted_at IS NULL` em `wallets`, com erro de validação na criação e na reativação)
+- [ ] Persistir cada investimento realizado, incluindo data e hora, valor, título, período de vencimento, rendimento e período de rendimento, status (em processamento, liquidado ou falhou) e modalidade/prazo de resgate (imediato, diário, mensal, semestral ou anual); prazos maiores de resgate correspondem a rendimentos maiores
 
 ### Carteiras e titulares
 
@@ -615,6 +623,7 @@ TigerBeetle, Formance, Modern Treasury (ledger), PostgreSQL (isolamento e lockin
 - [x] Respostas `400`/`404`/`422` conforme o tipo de erro da transação
 - [x] Rejeitar ativos `INACTIVE` e estouro de saldo nas transações
 - [x] Registrar no ledger a contrapartida externa de depósitos e saques (reservas da plataforma `1001`)
+- [ ] Fluxo de vencimento e resgate de investimentos conforme o título e o ativo
 - [ ] Cancelamento de transações pendentes (`CANCELLED`)
 
 ### Núcleo contábil (Marco 1)

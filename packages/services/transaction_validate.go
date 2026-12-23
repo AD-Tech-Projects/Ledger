@@ -192,6 +192,60 @@ func validateTransactionWallets(transaction *domain.Transaction) error {
 		}
 	}
 
+	if err := validateInvestmentWalletUsage(transaction); err != nil {
+		return err
+	}
+	if err := validateExternalWalletUsage(transaction); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+// INVESTMENT balances are allocated funds and cannot leave the wallet until redemption or maturity.
+// YIELD is the exception that can credit an investment wallet; it never debits its source.
+func validateInvestmentWalletUsage(transaction *domain.Transaction) error {
+	if transaction.Type == domain.TRANSACTION_REVERSAL {
+		origin := transaction.ReversalOrigin
+		if origin != nil {
+			sourceInvestment := origin.SourceWallet != nil && origin.SourceWallet.Type == domain.WALLET_INVESTMENT
+			if sourceInvestment {
+				return &transactionValidationError{message: "investment wallet balances cannot be reversed until redemption or maturity"}
+			}
+		}
+		return nil
+	}
+
+	switch transaction.Type {
+	case domain.TRANSACTION_YIELD, domain.TRANSACTION_DEPOSIT:
+		return nil
+	case domain.TRANSACTION_TRANSFER, domain.TRANSACTION_WITHDRAWAL, domain.TRANSACTION_SALE,
+		domain.TRANSACTION_FEE, domain.TRANSACTION_PURCHASE, domain.TRANSACTION_RESERVE,
+		domain.TRANSACTION_RELEASE, domain.TRANSACTION_HOLD, domain.TRANSACTION_UNHOLD:
+		if transaction.SourceWallet != nil && transaction.SourceWallet.Type == domain.WALLET_INVESTMENT {
+			return &transactionValidationError{message: "investment wallet balance is locked until redemption or maturity"}
+		}
+	}
+	return nil
+}
+
+// External wallets represent payment destinations outside the platform. They cannot be used for
+// balance-state operations or for YIELD, which has a different accounting origin.
+func validateExternalWalletUsage(transaction *domain.Transaction) error {
+	switch transaction.Type {
+	case domain.TRANSACTION_RESERVE, domain.TRANSACTION_RELEASE, domain.TRANSACTION_HOLD, domain.TRANSACTION_UNHOLD:
+		for _, wallet := range []*domain.Wallet{transaction.SourceWallet, transaction.DestinationWallet} {
+			if wallet != nil && (wallet.Type == domain.WALLET_CHECKING_EXTERNAL || wallet.Type == domain.WALLET_CRYPTO_EXTERNAL) {
+				return &transactionValidationError{message: "external wallets cannot be used for balance-state transactions"}
+			}
+		}
+	case domain.TRANSACTION_YIELD:
+		for _, wallet := range []*domain.Wallet{transaction.SourceWallet, transaction.DestinationWallet} {
+			if wallet != nil && (wallet.Type == domain.WALLET_CHECKING_EXTERNAL || wallet.Type == domain.WALLET_CRYPTO_EXTERNAL) {
+				return &transactionValidationError{message: "yield cannot be generated or credited by an external wallet"}
+			}
+		}
+	}
 	return nil
 }
 

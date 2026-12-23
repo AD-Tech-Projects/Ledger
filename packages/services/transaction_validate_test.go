@@ -177,6 +177,58 @@ func TestValidateTransactionRejectsNilTransaction(t *testing.T) {
 	}
 }
 
+func TestValidateTransactionRejectsInvestmentBalanceOutflow(t *testing.T) {
+	source := newTestWallet("source", domain.WALLET_INVESTMENT, &balances{hold: 100})
+	destination := newTestWallet("destination", domain.WALLET_CHECKING_CUSTODY, &balances{})
+
+	err := validateTransaction(testTransaction(domain.TRANSACTION_TRANSFER, 50, source, destination))
+	if !errors.Is(err, ErrInvalidTransaction) {
+		t.Fatalf("expected invalid investment outflow, got %v", err)
+	}
+	assertBalances(t, "source", source, &balances{hold: 100})
+	assertBalances(t, "destination", destination, &balances{})
+}
+
+func TestValidateTransactionExternalWalletUsage(t *testing.T) {
+	tests := []struct {
+		name            string
+		transactionType domain.TransactionType
+		walletType      domain.WalletType
+		wantError       bool
+	}{
+		{"withdrawal from checking external", domain.TRANSACTION_WITHDRAWAL, domain.WALLET_CHECKING_EXTERNAL, false},
+		{"transfer to crypto external", domain.TRANSACTION_TRANSFER, domain.WALLET_CRYPTO_EXTERNAL, false},
+		{"hold on checking external", domain.TRANSACTION_HOLD, domain.WALLET_CHECKING_EXTERNAL, true},
+		{"yield from crypto external", domain.TRANSACTION_YIELD, domain.WALLET_CRYPTO_EXTERNAL, true},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			wallet := newTestWallet("wallet", test.walletType, &balances{free: 100})
+			var source, destination *domain.Wallet
+			switch test.transactionType {
+			case domain.TRANSACTION_WITHDRAWAL, domain.TRANSACTION_HOLD:
+				source = wallet
+			case domain.TRANSACTION_TRANSFER:
+				source = newTestWallet("source", domain.WALLET_CHECKING_CUSTODY, &balances{free: 100})
+				destination = wallet
+			case domain.TRANSACTION_YIELD:
+				destination = wallet
+			}
+
+			err := validateTransaction(testTransaction(test.transactionType, 50, source, destination))
+			if test.wantError {
+				if !errors.Is(err, ErrInvalidTransaction) {
+					t.Fatalf("expected invalid external wallet usage, got %v", err)
+				}
+			} else if err != nil {
+				t.Fatalf("unexpected external wallet usage error: %v", err)
+			}
+			assertBalances(t, "wallet", wallet, &balances{free: 100})
+		})
+	}
+}
+
 func TestValidateReversalRejectsInvalidOrigins(t *testing.T) {
 	tests := []struct {
 		name   string

@@ -36,8 +36,9 @@ func NewWalletService(
 }
 
 var (
-	ErrInvalidWallet  = errors.New("invalid wallet")
-	ErrWalletNotFound = errors.New("wallet not found")
+	ErrInvalidWallet       = errors.New("invalid wallet")
+	ErrWalletNotFound      = errors.New("wallet not found")
+	ErrWalletAlreadyExists = errors.New("active wallet already exists")
 )
 
 // Create opens a wallet with zero balances. Everything is validated before anything is written, and a new owner is created in
@@ -98,7 +99,22 @@ func (s *WalletService) Create(ctx context.Context, input CreateWalletInput) (*d
 			}
 			wallet.OwnerID = createdOwner.ID
 		}
+		existing, err := walletRepo.FindOne(ctx, &domain.Wallet{
+			AssetID: wallet.AssetID,
+			OwnerID: wallet.OwnerID,
+			Type:    wallet.Type,
+			Status:  domain.WALLET_ACTIVE,
+		})
+		if err != nil {
+			return fmt.Errorf("failed to check existing active wallet: %w", err)
+		}
+		if existing != nil {
+			return ErrWalletAlreadyExists
+		}
 		if err := walletRepo.Create(ctx, wallet); err != nil {
+			if errors.Is(err, repositories.ErrDuplicatedKey) {
+				return ErrWalletAlreadyExists
+			}
 			return fmt.Errorf("failed to create wallet: %w", err)
 		}
 		return nil
@@ -212,6 +228,52 @@ func (s *WalletService) Deactivate(ctx context.Context, id string) error {
 		wallet.Status = domain.WALLET_INACTIVE
 		if err := walletRepo.Update(ctx, wallet); err != nil {
 			return fmt.Errorf("failed to deactivate wallet: %w", err)
+		}
+		return nil
+	})
+}
+
+// Activate marks an INACTIVE wallet as ACTIVE. The row is locked and the service checks the
+// (asset, owner, type) uniqueness rule before it is saved.
+func (s *WalletService) Activate(ctx context.Context, id string) error {
+	canonicalID, err := helpers.CanonicalUUID(id)
+	if err != nil {
+		return &walletValidationError{message: "wallet id must be a valid UUID"}
+	}
+
+	return s.walletRepository.Transaction(ctx, func(tx *gorm.DB) error {
+		walletRepo := s.walletRepository.WithDB(tx)
+
+		wallet, err := walletRepo.GetByID(ctx, canonicalID, repositories.ForUpdate[models.WalletModel]())
+		if err != nil {
+			return fmt.Errorf("failed to get wallet by id: %w", err)
+		}
+		if wallet == nil {
+			return ErrWalletNotFound
+		}
+		if wallet.Status == domain.WALLET_ACTIVE {
+			return nil
+		}
+
+		existing, err := walletRepo.FindOne(ctx, &domain.Wallet{
+			AssetID: wallet.AssetID,
+			OwnerID: wallet.OwnerID,
+			Type:    wallet.Type,
+			Status:  domain.WALLET_ACTIVE,
+		})
+		if err != nil {
+			return fmt.Errorf("failed to check existing active wallet: %w", err)
+		}
+		if existing != nil {
+			return ErrWalletAlreadyExists
+		}
+
+		wallet.Status = domain.WALLET_ACTIVE
+		if err := walletRepo.Update(ctx, wallet); err != nil {
+			if errors.Is(err, repositories.ErrDuplicatedKey) {
+				return ErrWalletAlreadyExists
+			}
+			return fmt.Errorf("failed to activate wallet: %w", err)
 		}
 		return nil
 	})
