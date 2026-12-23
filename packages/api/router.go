@@ -61,6 +61,7 @@ func NewRouter(routeHandlers *hdlrs.Handlers, log logger.ContextLogger, isSwagge
 	routes.handle(POST, "/wallet", routeHandlers.Wallet.Create, hdlrs.CreateWalletDocs)
 	routes.handle(GET, "/wallet/:id", routeHandlers.Wallet.GetById, hdlrs.GetWalletDocs)
 	routes.handle(DELETE, "/wallet/:id", routeHandlers.Wallet.Deactivate, hdlrs.DeactivateWalletDocs)
+	routes.handle(PATCH, "/wallet/:id/reactivate", routeHandlers.Wallet.Activate, hdlrs.ActivateWalletDocs)
 
 	routes.handle(GET, "/transactions", routeHandlers.Transaction.List, hdlrs.ListTransactionsDocs)
 	routes.handle(POST, "/transaction", routeHandlers.Transaction.Create, hdlrs.CreateTransactionDocs)

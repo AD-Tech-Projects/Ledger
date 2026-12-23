@@ -47,6 +47,7 @@ var CreateWalletDocs = RouteDocs{
 	Failures: map[int]string{
 		http.StatusBadRequest: "Invalid wallet, owner, asset, account or request body",
 		http.StatusNotFound:   "Asset, owner or external account not found",
+		http.StatusConflict:   "An active wallet of the same asset, owner and type already exists",
 	},
 }
 
@@ -78,6 +79,8 @@ func (h *WalletHandler) Create(c *gin.Context) {
 		case errors.Is(err, services.ErrInvalidWallet), errors.Is(err, services.ErrInvalidOwner),
 			errors.Is(err, services.ErrInvalidAsset), errors.Is(err, services.ErrInvalidAccount):
 			writeBadRequest(c, err)
+		case errors.Is(err, services.ErrWalletAlreadyExists):
+			writeConflict(c, err)
 		case errors.Is(err, services.ErrAssetNotFound), errors.Is(err, services.ErrOwnerNotFound),
 			errors.Is(err, services.ErrAccountNotFound):
 			writeNotFound(c, err)
@@ -200,5 +203,40 @@ func (h *WalletHandler) Deactivate(c *gin.Context) {
 	}
 
 	log.Info("wallet deactivated successfully")
+	c.Status(http.StatusNoContent)
+}
+
+var ActivateWalletDocs = RouteDocs{
+	Tag:         "Wallets",
+	Summary:     "Activate a wallet",
+	Description: "The wallet becomes ACTIVE again. Duplicate active wallet types are rejected.",
+	Request:     idRequestPath{},
+	Success:     ResponseDocs{Status: http.StatusNoContent, Description: "Wallet activated"},
+	Failures: map[int]string{
+		http.StatusBadRequest: "Invalid id",
+		http.StatusNotFound:   "Wallet not found",
+		http.StatusConflict:   "An active wallet of the same asset, owner and type already exists",
+	},
+}
+
+func (h *WalletHandler) Activate(c *gin.Context) {
+	log := logger.WithContext("WalletHandler.activate")
+	log.Info("activating wallet")
+	if err := h.walletService.Activate(c.Request.Context(), c.Param("id")); err != nil {
+		log.Error(err)
+		switch {
+		case errors.Is(err, services.ErrInvalidWallet):
+			writeBadRequest(c, err)
+		case errors.Is(err, services.ErrWalletNotFound):
+			writeNotFound(c, err)
+		case errors.Is(err, services.ErrWalletAlreadyExists):
+			writeConflict(c, err)
+		default:
+			writeInternalServerError(c, err)
+		}
+		return
+	}
+
+	log.Info("wallet activated successfully")
 	c.Status(http.StatusNoContent)
 }

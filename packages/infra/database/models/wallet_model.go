@@ -7,15 +7,15 @@ import (
 
 type WalletModel struct {
 	BaseModel
-	Type            string        `gorm:"not null"`
+	Type            string        `gorm:"not null;uniqueIndex:idx_wallet_active_owner_asset_type,priority:1;where:status = 'ACTIVE' AND deleted_at IS NULL"`
 	Status          string        `gorm:"not null"`
 	Version         int64         `gorm:"not null"`
 	FreeBalance     int64         `gorm:"not null;check:free_balance >= 0"`
 	ReservedBalance int64         `gorm:"not null;check:reserved_balance >= 0"`
 	HoldBalance     int64         `gorm:"not null;check:hold_balance >= 0"`
-	OwnerID         string        `gorm:"type:uuid;not null;index"`
+	OwnerID         string        `gorm:"type:uuid;not null;index;uniqueIndex:idx_wallet_active_owner_asset_type,priority:2;where:status = 'ACTIVE' AND deleted_at IS NULL"`
 	Owner           *OwnerModel   `gorm:"foreignKey:OwnerID;references:ID"`
-	AssetID         string        `gorm:"type:uuid;not null;index"`
+	AssetID         string        `gorm:"type:uuid;not null;index;uniqueIndex:idx_wallet_active_owner_asset_type,priority:3;where:status = 'ACTIVE' AND deleted_at IS NULL"`
 	Asset           *AssetModel   `gorm:"foreignKey:AssetID;references:ID"`
 	AccountID       *string       `gorm:"type:uuid;index"`
 	Account         *AccountModel `gorm:"foreignKey:AccountID;references:ID"`

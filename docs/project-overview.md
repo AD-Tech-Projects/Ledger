@@ -151,7 +151,7 @@ The financial position of an owner in **a single asset** inside the platform, fo
   | `WALLET_CRYPTO_CUSTODY` | `CRYPTO_CUSTODY` | Custody of a crypto asset inside the platform, without yields | Not accepted |
   | `WALLET_CRYPTO_EXTERNAL` | `CRYPTO_EXTERNAL` | Transfers to a crypto wallet outside the platform | Required (crypto address) |
 
-  The external account rule is validated on wallet creation (`walletTypeAccountRules`, in `services/wallet_validate.go`), and an invalid wallet is rejected with `400`. A `YIELD` is only accepted when the wallet that generated the yield is `SAVINGS` or `INVESTMENT` (see section 5). The `*_EXTERNAL` wallets require the `accountId` of an external account (`POST /account`) of the same owner with the kind of the type: `BANK` for `CHECKING_EXTERNAL` and `CRYPTO` for `CRYPTO_EXTERNAL` (`validateWalletAccount`), and wallets of an `INACTIVE` asset are not created (`validateWalletAsset`). Locking `INVESTMENT` until redemption and using the `*_EXTERNAL` wallets in payments do not exist yet (see the checklist). The type does not change the ledger accounts used: all wallets of an asset use the same accounts of the [chart of accounts](./chart-of-accounts.md).
+  The external account rule is validated on wallet creation (`walletTypeAccountRules`, in `services/wallet_validate.go`), and an invalid wallet is rejected with `400`. A `YIELD` is only accepted when the wallet that generated the yield is `SAVINGS` or `INVESTMENT` (see section 5). The `*_EXTERNAL` wallets require the `accountId` of an external account (`POST /account`) of the same owner with the kind of the type: `BANK` for `CHECKING_EXTERNAL` and `CRYPTO` for `CRYPTO_EXTERNAL` (`validateWalletAccount`), and wallets of an `INACTIVE` asset are not created (`validateWalletAsset`). The `INVESTMENT` balance is locked against outflows until redemption or maturity, and `*_EXTERNAL` wallets are accepted for payments and transfers outside the platform, but not for yield or balance-state operations. The type does not change the ledger accounts used: all wallets of an asset use the same accounts of the [chart of accounts](./chart-of-accounts.md).
 - `Status`: `ACTIVE` | `INACTIVE`. "Deleting" a wallet means deactivating it, which preserves the history.
 - `Version`: reserved for optimistic locking (not applied yet).
 - `AccountID`: external account of the wallet, used as the source of deposits and the destination of withdrawals and payments. It is required, optional or forbidden according to the `Type` (table above). A wallet points to at most one external account, and an external account can serve several wallets of the same owner.
@@ -567,8 +567,8 @@ TigerBeetle, Formance, Modern Treasury (ledger), PostgreSQL (isolation and locki
 - [x] Validate that the `Sequence` of the entries of a `LedgerTransaction` starts at 1 and has no gaps (`validateLedgerEntries`)
 - [x] External account rule per `WalletType` (required, optional or forbidden)
 - [x] Accept `YIELD` only when the wallet that generated the yield is `SAVINGS` or `INVESTMENT` (the source, when informed, or the destination)
-- [ ] Lock the `INVESTMENT` balance until the redemption or maturity of the investment
-- [ ] Use `CHECKING_EXTERNAL` and `CRYPTO_EXTERNAL` in payments and transfers to outside the platform
+- [x] Lock the `INVESTMENT` balance until the redemption or maturity of the investment
+- [x] Use `CHECKING_EXTERNAL` and `CRYPTO_EXTERNAL` in payments and transfers to outside the platform
 
 ### Persistence
 
@@ -583,7 +583,7 @@ TigerBeetle, Formance, Modern Treasury (ledger), PostgreSQL (isolation and locki
 - [x] Versioned migration in sync with the current models
 - [x] `UNIQUE (ledger_transaction_id, sequence)` in `ledger_entries`
 - [x] `CHECK` constraints (amount > 0, valid direction, balances ≥ 0)
-- [ ] `ASSET:OWNER:TYPE` uniqueness among the `ACTIVE` wallets (partial unique index `UNIQUE (asset_id, owner_id, type) WHERE status = 'ACTIVE' AND deleted_at IS NULL` on `wallets`, with a validation error on creation and reactivation)
+- [x] `ASSET:OWNER:TYPE` uniqueness among the `ACTIVE` wallets (partial unique index `UNIQUE (asset_id, owner_id, type) WHERE status = 'ACTIVE' AND deleted_at IS NULL` on `wallets`, with a validation error on creation and reactivation)
 
 ### Wallets and owners
 

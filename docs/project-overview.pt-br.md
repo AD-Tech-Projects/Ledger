@@ -151,7 +151,7 @@ A posição financeira de um titular em **um único ativo** dentro da plataforma
   | `WALLET_CRYPTO_CUSTODY` | `CRYPTO_CUSTODY` | Custódia de um criptoativo dentro da plataforma, sem rendimentos | Não aceita |
   | `WALLET_CRYPTO_EXTERNAL` | `CRYPTO_EXTERNAL` | Transferências para uma carteira cripto fora da plataforma | Obrigatória (endereço cripto) |
 
-  A regra de conta externa é validada na criação da carteira (`walletTypeAccountRules`, em `services/wallet_validate.go`), e uma carteira inválida é rejeitada com `400`. Um `YIELD` só é aceito quando a carteira que gerou o rendimento é `SAVINGS` ou `INVESTMENT` (ver a seção 5). As carteiras `*_EXTERNAL` exigem o `accountId` de uma conta externa (`POST /account`) do mesmo titular com o tipo correspondente: `BANK` para `CHECKING_EXTERNAL` e `CRYPTO` para `CRYPTO_EXTERNAL` (`validateWalletAccount`), e carteiras de um ativo `INACTIVE` não são criadas (`validateWalletAsset`). O bloqueio de `INVESTMENT` até o resgate e o uso das carteiras `*_EXTERNAL` em pagamentos ainda não existem (ver o checklist). O tipo não muda as contas contábeis usadas: todas as carteiras de um ativo usam as mesmas contas do [plano de contas](./chart-of-accounts.pt-br.md).
+  A regra de conta externa é validada na criação da carteira (`walletTypeAccountRules`, em `services/wallet_validate.go`), e uma carteira inválida é rejeitada com `400`. Um `YIELD` só é aceito quando a carteira que gerou o rendimento é `SAVINGS` ou `INVESTMENT` (ver a seção 5). As carteiras `*_EXTERNAL` exigem o `accountId` de uma conta externa (`POST /account`) do mesmo titular com o tipo correspondente: `BANK` para `CHECKING_EXTERNAL` e `CRYPTO` para `CRYPTO_EXTERNAL` (`validateWalletAccount`), e carteiras de um ativo `INACTIVE` não são criadas (`validateWalletAsset`). O saldo de `INVESTMENT` fica bloqueado para saídas até o resgate ou vencimento, e as carteiras `*_EXTERNAL` são aceitas em operações de pagamento e transferência para fora da plataforma, mas não em operações de rendimento ou mudança de estado do saldo. O tipo não muda as contas contábeis usadas: todas as carteiras de um ativo usam as mesmas contas do [plano de contas](./chart-of-accounts.pt-br.md).
 - `Status`: `ACTIVE` | `INACTIVE`. "Excluir" uma carteira é desativá-la, o que preserva o histórico.
 - `Version`: reservado para optimistic locking (ainda não aplicado).
 - `AccountID`: conta externa da carteira, usada como origem de depósitos e destino de saques e pagamentos. É obrigatória, opcional ou proibida conforme o `Type` (tabela acima). Uma carteira aponta para no máximo uma conta externa, e uma conta externa pode servir várias carteiras do mesmo titular.
@@ -567,8 +567,8 @@ TigerBeetle, Formance, Modern Treasury (ledger), PostgreSQL (isolamento e lockin
 - [x] Validar que a `Sequence` dos lançamentos de uma `LedgerTransaction` começa em 1 e não tem lacunas (`validateLedgerEntries`)
 - [x] Regra de conta externa por `WalletType` (obrigatória, opcional ou proibida)
 - [x] Aceitar `YIELD` só quando a carteira que gerou o rendimento é `SAVINGS` ou `INVESTMENT` (a origem, quando informada, ou o destino)
-- [ ] Travar o saldo de `INVESTMENT` até o resgate ou vencimento do investimento
-- [ ] Usar `CHECKING_EXTERNAL` e `CRYPTO_EXTERNAL` nos pagamentos e transferências para fora da plataforma
+- [x] Travar o saldo de `INVESTMENT` até o resgate ou vencimento do investimento
+- [x] Usar `CHECKING_EXTERNAL` e `CRYPTO_EXTERNAL` nos pagamentos e transferências para fora da plataforma
 
 ### Persistência
 
@@ -583,7 +583,7 @@ TigerBeetle, Formance, Modern Treasury (ledger), PostgreSQL (isolamento e lockin
 - [x] Migração versionada sincronizada com os modelos atuais
 - [x] `UNIQUE (ledger_transaction_id, sequence)` em `ledger_entries`
 - [x] Constraints `CHECK` (valor > 0, direção válida, saldos ≥ 0)
-- [ ] Unicidade `ATIVO:TITULAR:TIPO` entre as carteiras `ACTIVE` (índice único parcial `UNIQUE (asset_id, owner_id, type) WHERE status = 'ACTIVE' AND deleted_at IS NULL` em `wallets`, com erro de validação na criação e na reativação)
+- [x] Unicidade `ATIVO:TITULAR:TIPO` entre as carteiras `ACTIVE` (índice único parcial `UNIQUE (asset_id, owner_id, type) WHERE status = 'ACTIVE' AND deleted_at IS NULL` em `wallets`, com erro de validação na criação e na reativação)
 
 ### Carteiras e titulares
 

@@ -152,7 +152,15 @@ func (r *GormRepository[M, E]) FindAll(
 func (r *GormRepository[M, E]) Update(ctx context.Context, domainEntity *E) error {
 	model := r.fromDomain(domainEntity)
 	// NOTE - domain entities do not carry the creation timestamp, so it must never be overwritten on updates
-	return r.db.WithContext(ctx).Omit("created_at").Save(model).Error
+	err := r.db.WithContext(ctx).Omit("created_at").Save(model).Error
+	if err != nil {
+		var pgError *pgconn.PgError
+		isUniqueViolation := errors.Is(err, gorm.ErrDuplicatedKey) || (errors.As(err, &pgError) && pgError.Code == uniqueViolationCode)
+		if isUniqueViolation {
+			return fmt.Errorf("%w: %w", ErrDuplicatedKey, err)
+		}
+	}
+	return err
 }
 
 func (r *GormRepository[M, E]) Delete(ctx context.Context, id string) error {
